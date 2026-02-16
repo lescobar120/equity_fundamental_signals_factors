@@ -1,0 +1,417 @@
+
+import pandas as pd
+import numpy as np
+from typing import Dict, List, Tuple, Optional
+
+from .provider import DataProvider # DATA LAYER - BQL INTEGRATION POINTS
+from .signals import SignalEngine # SIGNAL CALCULATION LAYER
+
+from analytics.returns import calculate_returns_and_alpha
+
+# ============================================================================
+# PIPELINE ORCHESTRATION
+# ============================================================================
+
+class EquityResearchPipeline:
+    """Main pipeline orchestrator"""
+    
+    def __init__(self):
+        """
+        Initialize pipeline
+        
+        Args:
+            use_bql: If True, attempt to use BQL. If False or unavailable, use simulated data.
+        """
+        self.data_provider = DataProvider()
+        self.signal_engine = SignalEngine()
+        self.universe = None
+        self.triage_scores = None
+
+        self.price_data = None
+        self.fundamental_history = None
+        self.signal_history = None
+        self.composite_history = None
+
+    def run_full_pipeline(self, weights: Dict[str, float] = None) -> pd.DataFrame:
+        
+        if weights is None:
+            weights = {
+                'value': 0.25,
+                'quality': 0.25,
+                'momentum': 0.20,
+                'revision': 0.20,
+                #'conviction': 0.10
+            }
+    
+        self.weights = weights
+    
+        print("Loading universe...")
+        self.universe = self.data_provider.get_universe()
+        tickers = self.universe['ticker'].tolist()
+    
+        print("Fetching market data...")
+        self.price_data = self.data_provider.get_pricing_data(tickers)
+        
+        print("Fetching snapshot fundamentals...")
+        fundamentals = self.data_provider.get_fundamental_data(tickers)
+        
+        print("Fetching fundamental history...")
+        self.fundamental_history = self.data_provider.get_fundamental_history(tickers)
+        
+        print("Fetching estimates...")
+        estimates = self.data_provider.get_estimate_data(tickers)
+    
+        # print("Fetching internal research...")
+        # internal = self.data_provider.get_internal_research(tickers)
+    
+        # -------------------------------------------------------
+        # Sector-relative valuation spreads (REAL)
+        # -------------------------------------------------------
+        
+        # Ensure sector exists
+        fundamentals = fundamentals.merge(
+            self.universe[['ticker', 'sector']],
+            on='ticker',
+            how='left'
+        )
+        
+        # Compute spreads explicitly to match UI naming
+        sector_means = fundamentals.groupby("sector").transform("mean")
+        
+        fundamentals["pe_vs_sector_avg"] = (
+            fundamentals["pe_ratio"] / sector_means["pe_ratio"] - 1
+        )
+        
+        fundamentals["ev_ebitda_vs_sector_avg"] = (
+            fundamentals["ev_ebitda"] / sector_means["ev_ebitda"] - 1
+        )
+        
+        fundamentals["fcf_yield_vs_sector_avg"] = (
+            fundamentals["fcf_yield"] / sector_means["fcf_yield"] - 1
+        )
+
+    
+        print("Calculating signals...")
+    
+        value_signals = self.signal_engine.calculate_value_factors(fundamentals, 'sector')
+        quality_signals = self.signal_engine.calculate_quality_factors(fundamentals, 'sector')
+        # momentum_signals = self.signal_engine.calculate_momentum(price_data, tickers)
+        momentum_signals = self.signal_engine.calculate_momentum(self.price_data, tickers)
+        revision_signals = self.signal_engine.calculate_revision_snapshot(
+            estimates,
+            fundamentals[['ticker', 'sector']]
+        )
+    
+        momentum_df = fundamentals[['ticker', 'sector']].merge(momentum_signals, on='ticker')
+        momentum_df['momentum_composite'] = self.signal_engine.zscore_by_sector(
+            momentum_df, 'momentum_12_1', 'sector'
+        )
+
+        print("Building signal history tables...")
+        estimate_history = self.data_provider.get_estimate_history(tickers)
+        
+        self.signal_history, self.composite_history = self._build_history_tables(
+            universe=self.universe,
+            fundamental_history=self.fundamental_history,
+            price_data=self.price_data,
+            estimate_history=estimate_history,
+            weights=weights,
+        )
+
+    
+        print("Constructing triage scores...")
+    
+        df = self.universe.copy()
+        df = df.merge(value_signals, on='ticker', how='left')
+        df = df.merge(quality_signals, on='ticker', how='left')
+        df = df.merge(
+            momentum_df[['ticker', 'momentum_composite', 'momentum_12_1', 'momentum_6_1', 'momentum_3_1']],
+            on='ticker',
+            how='left'
+        )
+        df = df.merge(revision_signals, on='ticker', how='left')
+
+        # --- paste into pipeline.py where you build the final df, right after merging revision_signals ---
+
+        # compute consensus (EPS) percent change snapshot from history
+        consensus_changes = self.signal_engine.calculate_consensus_change_snapshot(estimate_history)
+        
+        # merge into df
+        df = df.merge(consensus_changes, on='ticker', how='left')
+        
+        if "eps_contributor_net_add_1m" in estimates.columns and \
+           "eps_contributor_net_drop_1m" in estimates.columns:
+        
+            add_map = estimates.set_index("ticker")["eps_contributor_net_add_1m"]
+            drop_map = estimates.set_index("ticker")["eps_contributor_net_drop_1m"]
+        
+            df["analyst_count_change"] = add_map - drop_map
+        else:
+            df["analyst_count_change"] = 0
+
+
+        # -------------------------------------------------------
+        # Attach snapshot estimate metadata for UI
+        # -------------------------------------------------------
+        
+        df = df.merge(
+            estimates[[
+                "ticker",
+                "next_earnings_date",
+                "days_to_earnings",
+                "eps_contributor_count",
+                "eps_contributor_std",
+                "eps_contributor_net_add_1m",
+                "eps_contributor_net_drop_1m"
+            ]],
+            on="ticker",
+            how="left"
+        )
+        
+        df["next_earnings_date"] = pd.to_datetime(df["next_earnings_date"], errors="coerce")
+
+        df["analyst_count"] = df["eps_contributor_count"].fillna(0)
+        
+        df["analyst_count_change"] = (
+            df["eps_contributor_net_add_1m"] -
+            df["eps_contributor_net_drop_1m"]
+        )
+        
+        def consensus_label(std):
+            if pd.isna(std): return "Unknown"
+            if std < 0.05: return "High"
+            if std < 0.10: return "Medium"
+            return "Low"
+        
+        df["estimate_consensus"] = df["eps_contributor_std"].apply(consensus_label)
+
+
+
+        # -------------------------------------------------------
+        # Attach sector-relative valuation spreads
+        # -------------------------------------------------------
+        
+        df = df.merge(
+            fundamentals[[
+                "ticker",
+                "pe_vs_sector_avg",
+                "ev_ebitda_vs_sector_avg",
+                "fcf_yield_vs_sector_avg"
+            ]],
+            on="ticker",
+            how="left"
+        )
+    
+        # Fill only truly missing non-factor fields
+        non_factor_cols = [
+            "analyst_count",
+            "analyst_count_change",
+            "eps_contributor_count",
+            "eps_contributor_std"
+        ]
+        
+        for col in non_factor_cols:
+            if col in df.columns:
+                df[col] = df[col].fillna(0)
+
+        # -------------------------------------------------------
+        # UI Compatibility: keep old column name for revision
+        # -------------------------------------------------------
+        df["weighted_divergence"] = df["revision_composite"]
+
+    
+        # Make sure composites are numeric + finite
+        for c in ["value_composite", "quality_composite", "momentum_composite", "revision_composite"]:
+            if c in df.columns:
+                df[c] = pd.to_numeric(df[c], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0)
+        
+        df["triage_score"] = (
+            weights["value"] * df["value_composite"] +
+            weights["quality"] * df["quality_composite"] +
+            weights["momentum"] * df["momentum_composite"] +
+            weights["revision"] * df["revision_composite"]
+        )
+        
+        df["triage_score"] = df["triage_score"].replace([np.inf, -np.inf], np.nan).fillna(0)
+
+            
+        df['triage_rank'] = df['triage_score'].rank(ascending=False, method='first')
+
+
+        df = calculate_returns_and_alpha(
+            df,
+            self.price_data,
+            self.data_provider.bq
+        )
+
+        self.triage_scores = df
+
+    
+        print(f"Pipeline complete. {len(df)} stocks processed.")
+    
+        return df
+
+    def _build_history_tables(
+        self,
+        universe: pd.DataFrame,
+        fundamental_history: pd.DataFrame,
+        price_data: pd.DataFrame,
+        estimate_history: pd.DataFrame,
+        weights: Dict[str, float],
+    ) -> Tuple[pd.DataFrame, pd.DataFrame]:
+        """
+        Builds:
+          signal_history: ticker/date + raw factor columns with user-friendly prefixes
+          composite_history: ticker/date + composite columns (value/quality/momentum/triage)
+        """
+    
+        # ---- Momentum history from price_data (daily)
+        px = price_data.sort_values(["ticker", "date"]).copy()
+        px["ret_1d"] = px.groupby("ticker")["close"].pct_change()
+    
+        # approximate momentum signals on daily close
+        def _rolling_return(s: pd.Series, window: int) -> pd.Series:
+            return s.pct_change(window)
+    
+        px["momentum_12_1"] = px.groupby("ticker")["close"].apply(lambda s: _rolling_return(s, 252))
+        px["momentum_6_1"] = px.groupby("ticker")["close"].apply(lambda s: _rolling_return(s, 126))
+        px["momentum_3_1"] = px.groupby("ticker")["close"].apply(lambda s: _rolling_return(s, 63))
+    
+        mom = px[["ticker","date","momentum_12_1","momentum_6_1","momentum_3_1"]]
+    
+        # ---- Fundamentals history: map to prefixed raw factor names
+        fh = fundamental_history.copy()
+    
+        # create prefixed aliases (keep old UI names)
+        fh = fh.rename(columns={
+            "ev_ebitda": "value_ev_ebitda",
+            "fcf_yield": "value_fcf_yield",
+            "pe_ratio": "value_pe",
+            "roic": "quality_roic",
+            "gross_margin": "quality_margin",
+            "debt_to_equity": "quality_leverage",
+            "interest_coverage": "quality_coverage",
+        })
+    
+        # ROIC stability: compute per ticker from annual roic series (std over available)
+        # then step-fill it (simple + stable)
+        if "quality_roic" in fh.columns:
+            roic_std = fh.groupby("ticker")["quality_roic"].std()
+            
+            # If a ticker has only one observation, std will be NaN — treat as 0
+            roic_std = roic_std.fillna(0)
+            
+            roic_stability = 1 / (1 + roic_std)
+            
+            max_val = roic_stability.max()
+            if max_val and max_val > 0:
+                roic_stability = roic_stability / max_val
+            fh = fh.merge(roic_stability.rename("quality_stability"), on="ticker", how="left")
+        
+        # ---- Add sector for cross-sectional z-scoring
+        meta = universe[["ticker","sector"]].copy()
+        fh = fh.merge(meta, on="ticker", how="left")
+        mom = mom.merge(meta, on="ticker", how="left")
+
+        # ---- Revision history
+        revision_history = self.signal_engine.calculate_revision_history(
+            estimate_history,
+            universe
+        )
+
+    
+        # ---- Build signal_history by merging fundamentals+momentum on ticker/date
+        signal_history = fh.merge(mom, on=["ticker","date","sector"], how="left")
+        signal_history = signal_history.merge(
+            revision_history,
+            on=["ticker","date"],
+            how="left"
+        )
+    
+        # ---- Compute composites historically (cross-sectional by date within sector)
+        def z_by_group(df: pd.DataFrame, col: str, group: str) -> pd.Series:
+            x = pd.to_numeric(df[col], errors="coerce")
+        
+            grouped = x.groupby(df[group])
+        
+            mu = grouped.transform("mean")
+            sd = grouped.transform("std")
+        
+            # avoid division by zero safely
+            sd = sd.where(sd != 0)
+        
+            z = (x - mu) / sd
+        
+            return z
+    
+        # Value composite: invert valuation multiples
+        for c in ["value_ev_ebitda","value_pe"]:
+            if c in signal_history.columns:
+                signal_history[c + "_inv"] = -signal_history[c]
+    
+        # Compute z-scores per date within sector
+        composites = []
+        for dt, g in signal_history.groupby("date", sort=False):
+            gg = g.copy()
+    
+            # z-scores
+            if "value_ev_ebitda_inv" in gg.columns:
+                gg["z_value_ev_ebitda"] = z_by_group(gg, "value_ev_ebitda_inv", "sector")
+            if "value_fcf_yield" in gg.columns:
+                gg["z_value_fcf_yield"] = z_by_group(gg, "value_fcf_yield", "sector")
+            if "value_pe_inv" in gg.columns:
+                gg["z_value_pe"] = z_by_group(gg, "value_pe_inv", "sector")
+    
+            if "quality_roic" in gg.columns:
+                gg["z_quality_roic"] = z_by_group(gg, "quality_roic", "sector")
+            if "quality_stability" in gg.columns:
+                gg["z_quality_stability"] = z_by_group(gg, "quality_stability", "sector")
+            if "quality_margin" in gg.columns:
+                gg["z_quality_margin"] = z_by_group(gg, "quality_margin", "sector")
+            if "quality_leverage" in gg.columns:
+                gg["z_quality_leverage"] = z_by_group(gg, "quality_leverage", "sector") * -1  # lower leverage better
+            if "quality_coverage" in gg.columns:
+                gg["z_quality_coverage"] = z_by_group(gg, "quality_coverage", "sector")
+    
+            if "momentum_12_1" in gg.columns:
+                gg["z_mom_12_1"] = z_by_group(gg, "momentum_12_1", "sector")
+    
+            # composites (simple averages of available components)
+            value_parts = [c for c in ["z_value_ev_ebitda","z_value_fcf_yield","z_value_pe"] if c in gg.columns]
+            quality_parts = [c for c in ["z_quality_roic","z_quality_stability","z_quality_margin","z_quality_leverage","z_quality_coverage"] if c in gg.columns]
+            momentum_parts = [c for c in ["z_mom_12_1"] if c in gg.columns]
+    
+            gg["value_composite"] = gg[value_parts].mean(axis=1) if value_parts else 0
+            gg["quality_composite"] = gg[quality_parts].mean(axis=1) if quality_parts else 0
+            gg["momentum_composite"] = gg[momentum_parts].mean(axis=1) if momentum_parts else 0
+    
+            gg["weighted_divergence"] = gg.get("revision_composite", 0)
+            
+            for col in ["value_composite",
+                        "quality_composite",
+                        "momentum_composite",
+                        "weighted_divergence"]:
+                if col in gg.columns:
+                    gg[col] = pd.to_numeric(gg[col], errors="coerce").fillna(0)
+            
+            gg["triage_score"] = (
+                weights.get("value",0) * gg["value_composite"] +
+                weights.get("quality",0) * gg["quality_composite"] +
+                weights.get("momentum",0) * gg["momentum_composite"] +
+                weights.get("revision",0) * gg["weighted_divergence"]
+            )
+    
+            composites.append(gg[["ticker","date","triage_score","value_composite","quality_composite","momentum_composite","weighted_divergence"]])
+    
+        composite_history = pd.concat(composites, ignore_index=True)
+    
+        # keep signal_history slim + ordered
+        keep_cols = [
+            "ticker","date","sector",
+            "value_ev_ebitda","value_fcf_yield","value_pe",
+            "quality_roic","quality_stability","quality_margin","quality_leverage","quality_coverage",
+            "momentum_12_1","momentum_6_1","momentum_3_1",
+        ]
+        signal_history = signal_history[[c for c in keep_cols if c in signal_history.columns]].copy()
+    
+        return signal_history, composite_history

@@ -1,0 +1,71 @@
+"""
+Equity Research System - Data Pipeline
+Separation of data/calc logic from dashboard
+
+Architecture:
+- Data Layer: Market data retrieval with BQL integration points
+- Signal Layer: Factor calculation and transformations
+- Scoring Layer: Composite score construction
+- Output Layer: Clean data structure for dashboard
+
+BQL Integration Status:
+- Phase 1 COMPLETE: Universe & Descriptive Data (get_universe)
+- Phase 2 COMPLETE: Pricing & Market Data (get_pricing_data)
+- Phase 3 TODO: Fundamental Data
+- Phase 4 TODO: Estimate Data
+"""
+
+import numpy as np
+import pandas as pd
+from datetime import datetime, timedelta
+from typing import Dict, List, Tuple, Optional
+import warnings
+warnings.filterwarnings('ignore')
+
+from data.provider import DataProvider # DATA LAYER - BQL INTEGRATION POINTS
+from data.signals import SignalEngine # SIGNAL CALCULATION LAYER
+from data.pipeline import EquityResearchPipeline # PIPELINE ORCHESTRATION
+
+
+# ============================================================================
+# LAUNCH
+# ============================================================================
+
+if __name__ == "__main__":
+    # Test with BQL if available
+    pipeline = EquityResearchPipeline(use_bql=True)
+    results = pipeline.run_full_pipeline()
+    
+    print("\n" + "="*80)
+    print("Top 10 Stocks by Triage Score:")
+    print("="*80)
+    print(results.nlargest(10, 'triage_score')[
+        ['ticker', 'name', 'sector', 'triage_score', 'value_composite', 'quality_composite', 'momentum_composite']
+    ].to_string(index=False))
+    
+    print("\n" + "="*80)
+    print("Sector Distribution:")
+    print("="*80)
+    print(results['sector'].value_counts().head(10))
+    
+    print("\n" + "="*80)
+    print("Data Source Summary:")
+    print("="*80)
+    if pipeline.data_provider.bql_available:
+        print("✓ Using REAL Bloomberg data:")
+        print("  - Universe: Real S&P 500 constituents")
+        print("  - Company names: Real")
+        print("  - GICS sectors: Real")
+        print("  - Tickers: Real (composite format)")
+        print("  - Pricing: Real (3 years of daily data)")
+        print("  - Market caps: Real (from pricing data)")
+        print("  - Enterprise values: Real")
+        print("  - Trading volumes: Real")
+    else:
+        print("⚠ Using SIMULATED data (BQL unavailable)")
+        print("  - Universe: Simulated 500 stocks")
+        print("  - Pricing: Simulated returns")
+    print("\nStill simulated (future phases):")
+    print("  - Fundamentals: Simulated (Phase 3)")
+    print("  - Estimates: Simulated (Phase 4)")
+    print("  - Internal research: Simulated (Phase 7)")

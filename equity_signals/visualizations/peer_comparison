@@ -1,0 +1,41 @@
+
+import pandas as pd
+from typing import Dict, List, Optional, Tuple
+import plotly.graph_objects as go
+from ipywidgets import VBox, HBox, HTML, Button, Dropdown, IntRangeSlider, SelectMultiple, FloatSlider, Tab, Accordion, Text
+
+from ui.components import (
+    Colors, # CONSISTENT COLOR SYSTEM
+    ProDesign # DESIGN COMPONENTS
+)
+
+
+def create_peer_comparison(df: pd.DataFrame, tickers: List[str]) -> go.Figure:
+    """Peer comparison - RESTORED"""
+    if not tickers:
+        fig = go.Figure()
+        fig.add_annotation(text="Select 2-5 stocks to compare", xref="paper", yref="paper",
+                         x=0.5, y=0.5, showarrow=False,
+                         font=dict(size=14, color=Colors.TEXT_SECONDARY))
+        fig.update_layout(**ProDesign.plotly_layout("Peer Comparison", "", 450))
+        return fig
+    
+    factors = ['value_composite', 'quality_composite', 'momentum_composite', 'weighted_divergence']
+    fig = go.Figure()
+    
+    for ticker in tickers[:5]:
+        if ticker in df['ticker'].values:
+            stock = df[df['ticker'] == ticker].iloc[0]
+            values = [stock[f] for f in factors]
+            
+            fig.add_trace(go.Bar(
+                name=ticker,
+                x=[f.replace('_composite', '').replace('weighted_divergence', 'revision').title() for f in factors],
+                y=values, text=[f"{v:.2f}" for v in values], textposition='auto'
+            ))
+    
+    fig.update_layout(**ProDesign.plotly_layout("Stock Comparison", "", 450))
+    fig.update_layout(barmode='group', showlegend=True)
+    
+    return fig
+

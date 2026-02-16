@@ -1,0 +1,63 @@
+# ui/layout/page.py
+
+"""
+PAGE SHELL
+
+Purpose
+    Global layout
+    Header
+    Filter slot
+    Tabs
+"""
+
+from ui.theme.spacing import SPACING
+from ui.theme.colors import COLORS
+from ui.theme.typography import TYPE
+
+import ipywidgets as widgets
+
+
+class Page:
+    def __init__(self, header_title, header_subtitle, filters, tabs):
+        self.header_title = header_title
+        self.header_subtitle = header_subtitle
+        self.filters = filters
+        self.tabs = tabs
+
+    def render(self):
+        header = widgets.VBox(
+            [
+                widgets.HTML(
+                    f"<h1 style='font-size:{TYPE['page_title']}; "
+                    f"margin-bottom:4px'>{self.header_title}</h1>"
+                ),
+                widgets.HTML(
+                    f"<p style='margin-top:0; color:{COLORS['text_secondary']}'>"
+                    f"{self.header_subtitle}</p>"
+                ),
+            ],
+            layout=widgets.Layout(margin="0 0 24px 0"),
+        )
+        
+        tab_widget = widgets.Tab(
+            children=[tab.render() for tab in self.tabs],
+            layout=widgets.Layout(
+                width="100%",
+                margin="24px 0 0 0"
+            )
+        )
+
+        for i, tab in enumerate(self.tabs):
+            tab_widget.set_title(i, tab.title)
+
+        return widgets.VBox(
+            [
+                header,
+                self.filters.render(),
+                tab_widget,
+            ],
+            layout=widgets.Layout(
+                padding=SPACING["page_padding"],
+                width="100%",
+            ),
+        )

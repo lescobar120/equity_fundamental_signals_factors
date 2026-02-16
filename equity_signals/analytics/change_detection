@@ -1,0 +1,130 @@
+import pandas as pd
+from typing import Optional, Sequence
+
+
+def detect_changes(
+    current_df: pd.DataFrame,
+    composite_history: pd.DataFrame,
+    *,
+    score_col: str = "triage_score",
+    decile_col: str = "triage_decile",
+    as_of_date: Optional[pd.Timestamp] = None,
+    lookback_steps: int = 1,
+    include_factor_changes: bool = True,
+):
+    """
+    Real change detection using composite_history.
+    Fully compatible with your pipeline.
+    """
+
+    if composite_history is None or composite_history.empty:
+        raise ValueError("Composite history required")
+
+    hist = composite_history.copy()
+    hist["date"] = pd.to_datetime(hist["date"], errors="coerce")
+
+    available_dates = pd.Series(hist["date"].dropna().unique()).sort_values()
+
+    if as_of_date is None:
+        curr_date = available_dates.iloc[-1]
+    else:
+        curr_date = pd.to_datetime(as_of_date)
+
+    dates_before = available_dates[available_dates < curr_date]
+
+    if len(dates_before) < lookback_steps:
+        raise ValueError("Not enough history for lookback")
+
+    prev_date = dates_before.iloc[-lookback_steps]
+
+    # --- dynamically detect revision column
+    revision_col = None
+    if "revision_composite" in hist.columns:
+        revision_col = "revision_composite"
+    elif "weighted_divergence" in hist.columns:
+        revision_col = "weighted_divergence"
+
+    factor_cols = [
+        c for c in [
+            "value_composite",
+            "quality_composite",
+            "momentum_composite",
+            revision_col
+        ]
+        if c in hist.columns
+    ]
+
+    # For each ticker, get the most recent date <= curr_date
+    hist_curr = (
+        hist[hist["date"] <= curr_date]
+        .sort_values(["ticker", "date"])
+        .groupby("ticker")
+        .tail(1)
+        [["ticker", score_col] + factor_cols]
+        .copy()
+    )
+
+    hist_prev = (
+        hist[hist["date"] <= prev_date]
+        .sort_values(["ticker", "date"])
+        .groupby("ticker")
+        .tail(1)
+        [["ticker", score_col] + factor_cols]
+        .copy()
+    )
+
+    hist_curr = hist_curr.rename(columns={score_col: "score_curr"})
+    hist_prev = hist_prev.rename(columns={score_col: "score_prev"})
+
+    out = current_df.copy()
+    out = out.merge(hist_curr, on="ticker", how="left")
+    out = out.merge(hist_prev, on="ticker", how="left")
+
+    # --- Score change
+    out["score_change"] = out["score_curr"] - out["score_prev"]
+    out["score_change"] = out["score_change"].fillna(0)
+
+
+    # print("Curr date:", curr_date)
+    # print("Prev date:", prev_date)
+    # print("Missing prev scores:", out["score_prev"].isna().sum())
+
+
+    # --- Recompute previous deciles properly
+    prev_scores = out[["ticker", "score_prev"]].copy()
+    r = prev_scores["score_prev"].rank(pct=True, na_option="bottom") * 100
+
+    bins = [0, 5, 15, 25, 35, 50, 65, 75, 85, 95, 100]
+
+    prev_scores["triage_decile_prev"] = pd.cut(
+        r,
+        bins=bins,
+        labels=list(range(10, 0, -1)),
+        include_lowest=True,
+    ).astype("Int64").fillna(10)
+
+    out = out.merge(prev_scores[["ticker", "triage_decile_prev"]],
+                    on="ticker",
+                    how="left")
+
+    out["decile_change"] = out[decile_col] - out["triage_decile_prev"]
+
+    out["large_upgrade"] = out["decile_change"] <= -3
+    out["large_downgrade"] = out["decile_change"] >= 3
+    out["new_top_tier"] = (
+        (out[decile_col] <= 2) &
+        (out["triage_decile_prev"] > 2)
+    )
+
+    # --- Factor changes
+    for col in factor_cols:
+        out[f"{col}_change"] = (
+            out[f"{col}_curr"] - out[f"{col}_prev"]
+            if f"{col}_curr" in out.columns and f"{col}_prev" in out.columns
+            else None
+        )
+
+    # print(out.loc[out["large_upgrade"], ["ticker", "score_curr", "score_prev", "score_change"]].head())
+
+
+    return out

@@ -1,0 +1,94 @@
+import pandas as pd
+
+
+class StockDataService:
+    """
+    Centralized stock-level data transformation layer.
+
+    Responsibilities:
+    - Retrieve stock row
+    - Build raw factor tables
+    - Provide structured stock-level datasets
+    - Remain UI-agnostic
+    """
+
+    def __init__(self, data: pd.DataFrame):
+        self._data = data
+
+    # ----------------------------------------------------
+    # Core Access
+    # ----------------------------------------------------
+
+    def get_stock_row(self, ticker: str) -> pd.Series:
+        if not ticker:
+            return None
+
+        df = self._data[self._data["ticker"] == ticker]
+        if df.empty:
+            return None
+
+        return df.iloc[0]
+
+    # ----------------------------------------------------
+    # Raw Factor Tables
+    # ----------------------------------------------------
+
+    def get_value_table(self, ticker: str) -> pd.DataFrame:
+        stock = self.get_stock_row(ticker)
+        if stock is None:
+            return pd.DataFrame()
+
+        return pd.DataFrame({
+            "Factor": ["EV/EBITDA (inv)", "FCF Yield", "P/E (inv)"],
+            "Z-Score": [
+                stock["value_ev_ebitda"],
+                stock["value_fcf_yield"],
+                stock["value_pe"],
+            ],
+            "Weight": ["40%", "40%", "20%"]
+        }).round(2)
+
+    def get_quality_table(self, ticker: str) -> pd.DataFrame:
+        stock = self.get_stock_row(ticker)
+        if stock is None:
+            return pd.DataFrame()
+
+        return pd.DataFrame({
+            "Factor": ["ROIC", "ROIC Stability", "Margin", "Leverage (inv)", "Coverage"],
+            "Z-Score": [
+                stock["quality_roic"],
+                stock["quality_stability"],
+                stock["quality_margin"],
+                stock["quality_leverage"],
+                stock["quality_coverage"],
+            ],
+            "Weight": ["30%", "20%", "20%", "15%", "15%"]
+        }).round(2)
+
+    def get_momentum_table(self, ticker: str) -> pd.DataFrame:
+        stock = self.get_stock_row(ticker)
+        if stock is None:
+            return pd.DataFrame()
+
+        df = pd.DataFrame({
+            "Factor": ["12-1mo Return", "6-1mo Return", "3-1mo Return"],
+            "Raw Value": [
+                stock.get("momentum_12_1", 0),
+                stock.get("momentum_6_1", 0),
+                stock.get("momentum_3_1", 0),
+            ]
+        }).round(4)
+
+        df["Percentage"] = df["Raw Value"].apply(lambda x: f"{x:.2%}")
+        return df
+
+    # ----------------------------------------------------
+    # Composite Access
+    # ----------------------------------------------------
+
+    def get_all_raw_tables(self, ticker: str):
+        return (
+            self.get_value_table(ticker),
+            self.get_quality_table(ticker),
+            self.get_momentum_table(ticker)
+        )

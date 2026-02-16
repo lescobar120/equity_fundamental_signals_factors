@@ -1,0 +1,11 @@
+# ui/theme/typography.py
+
+TYPE = {
+    "page_title": "28px",
+    "section_title": "20px",
+    "section_description": "14px",
+    "chart_title": "16px",
+    "body": "13px",
+    "caption": "11px",
+    "kpi_value": "24px",
+}

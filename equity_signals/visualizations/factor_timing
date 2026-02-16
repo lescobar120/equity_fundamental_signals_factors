@@ -1,0 +1,39 @@
+
+import pandas as pd
+from typing import Dict, List, Optional, Tuple
+import plotly.graph_objects as go
+from ipywidgets import VBox, HBox, HTML, Button, Dropdown, IntRangeSlider, SelectMultiple, FloatSlider, Tab, Accordion, Text
+
+from ui.components import (
+    Colors, # CONSISTENT COLOR SYSTEM
+    ProDesign # DESIGN COMPONENTS
+)
+
+def create_factor_timing_chart(signal_quality: Dict) -> go.Figure:
+    """Factor timing - which factors working"""
+    ic_data = signal_quality['ic']
+    
+    factors = ['Value', 'Quality', 'Momentum', 'Revision']
+    ics = [ic_data['value_composite'], ic_data['quality_composite'],
+           ic_data['momentum_composite'], ic_data['weighted_divergence']]
+    
+    colors = [Colors.get_performance_color(ic, 0.10) for ic in ics]
+    
+    fig = go.Figure(data=[go.Bar(
+        x=factors, y=ics, marker_color=colors,
+        text=[f"{ic:.3f}" for ic in ics], textposition='auto'
+    )])
+    
+    fig.add_hline(y=0.10, line_dash="dash", line_color=Colors.TEXT_MUTED,
+                 annotation_text="Strong Signal (0.10)", annotation_position="right")
+    fig.add_hline(y=0, line_dash="dot", line_color=Colors.BORDER_LIGHT)
+    
+    fig.update_layout(**ProDesign.plotly_layout(
+        "Factor Timing - Which Factors Working?",
+        "IC shows predictive strength - adapt weights accordingly",
+        400
+    ))
+    fig.update_layout(showlegend=False, yaxis_title='IC')
+    
+    return fig
+

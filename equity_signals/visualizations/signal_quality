@@ -1,0 +1,66 @@
+
+import pandas as pd
+from typing import Dict, List, Optional, Tuple
+from ipywidgets import VBox, HBox, HTML, Button, Dropdown, IntRangeSlider, SelectMultiple, FloatSlider, Tab, Accordion, Text
+
+from ui.components import (
+    Colors, # CONSISTENT COLOR SYSTEM
+    ProDesign # DESIGN COMPONENTS
+)
+
+def create_signal_quality_panel(signal_quality: Dict) -> VBox:
+    """Signal Quality Metrics"""
+    ic_data = signal_quality['ic']
+    
+    ic_df = pd.DataFrame({
+        'Factor': ['Value', 'Quality', 'Momentum', 'Revision', 'Triage Score'],
+        'IC': [ic_data['value_composite'],
+               ic_data['quality_composite'], 
+               ic_data['momentum_composite'],
+               ic_data['revision_composite'],
+               ic_data['triage_score']],
+        'Status': ['Working' if ic > 0.10 else 'Weak' if ic > 0 else 'Reversing' 
+                  for ic in [ic_data['value_composite'], ic_data['quality_composite'],
+                            ic_data['momentum_composite'], ic_data['revision_composite'],
+                            ic_data['triage_score']]]
+    }).round(3)
+    
+    header = HTML(value=ProDesign.section_header(
+        "Signal Quality Metrics",
+        "Model validation - are our signals predictive?",
+        "IC > 0.10 is strong, < 0 means signal reversing"
+    ))
+    
+    table = HTML(value=ProDesign.ranking_table(ic_df, sortable=False, clickable=False))
+    
+    hit_rates = signal_quality['hit_rates']
+    spread = signal_quality['decile_spread']
+    
+    metrics_html = f"""
+    <div style='display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px;'>
+        <div style='background: {Colors.BG_CARD}; padding: 16px; border: 1px solid {Colors.BORDER};'>
+            <div style='font-weight: 600; margin-bottom: 8px; color: {Colors.TEXT_PRIMARY};'>Hit Rates</div>
+            <div style='color: {Colors.TEXT_SECONDARY}; font-size: 12px; line-height: 1.8;'>
+                Decile 1: <span style='color: {Colors.POSITIVE}; font-weight: 600;'>{hit_rates['decile_1']*100:.1f}%</span><br>
+                Decile 2: <span style='color: {Colors.POSITIVE}; font-weight: 600;'>{hit_rates['decile_2']*100:.1f}%</span><br>
+                Decile 10: <span style='color: {Colors.NEGATIVE}; font-weight: 600;'>{hit_rates['decile_10']*100:.1f}%</span>
+            </div>
+        </div>
+        <div style='background: {Colors.BG_CARD}; padding: 16px; border: 1px solid {Colors.BORDER};'>
+            <div style='font-weight: 600; margin-bottom: 8px; color: {Colors.TEXT_PRIMARY};'>Decile Spread</div>
+            <div style='color: {Colors.TEXT_SECONDARY}; font-size: 12px; line-height: 1.8;'>
+                1 Month: <span style='color: {Colors.POSITIVE}; font-weight: 600;'>+{spread['1m']*100:.1f}%</span><br>
+                3 Month: <span style='color: {Colors.POSITIVE}; font-weight: 600;'>+{spread['3m']*100:.1f}%</span><br>
+                YTD: <span style='color: {Colors.POSITIVE}; font-weight: 600;'>+{spread['ytd']*100:.1f}%</span>
+            </div>
+        </div>
+    </div>
+    """
+    
+    metrics = HTML(value=metrics_html)
+    explainer = HTML(value=ProDesign.explainer_box(
+        "<b>How to read:</b> IC > 0.15 = strong signal. Hit rate > 60% = beating random. "
+        "Decile spread shows actual alpha from following model."
+    ))
+    
+    return VBox([header, table, metrics, explainer])

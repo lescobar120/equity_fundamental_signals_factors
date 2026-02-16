@@ -1,0 +1,46 @@
+import plotly.graph_objects as go
+
+from ui.layout.section import Section
+from ui.layout.stack import HStack
+from ui.layout.chart_card import ChartCard
+
+from visualizations.stock_analysis import create_factor_waterfall
+from ui.components import ProDesign
+
+
+def create_decision_attribution_section(dashboard):
+
+    ticker = dashboard.selected_ticker
+
+    if ticker:
+        fig_waterfall = create_factor_waterfall(dashboard.data, ticker)
+    else:
+        fig_waterfall = go.Figure()
+        fig_waterfall.update_layout(title="Select a stock", height=400)
+
+    fig_history = go.Figure()
+    fig_history.update_layout(
+        **ProDesign.plotly_layout("Composite Factor History", "", 400)
+    )
+
+    return Section(
+        title="Decision Attribution",
+        description="Composite score contribution and factor evolution.",
+        content=[
+            HStack([
+                ChartCard(
+                    go.FigureWidget(fig_waterfall),
+                    show_plotly_title=True,
+                    dashboard=dashboard,
+                    card_id="stock.waterfall"
+                ),
+                ChartCard(
+                    go.FigureWidget(fig_history),
+                    show_plotly_title=True,
+                    dashboard=dashboard,
+                    card_id="stock.factor_history"
+                )
+            ], widths=["50%", "50%"])
+        ]
+    )
+

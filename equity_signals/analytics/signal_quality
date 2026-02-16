@@ -1,0 +1,167 @@
+import pandas as pd
+import numpy as np
+from typing import Dict
+
+
+def _safe_corr(a: pd.Series, b: pd.Series) -> float:
+    """Robust correlation: returns np.nan if insufficient data."""
+    x = pd.to_numeric(a, errors="coerce")
+    y = pd.to_numeric(b, errors="coerce")
+    m = x.notna() & y.notna()
+    if m.sum() < 20:
+        return np.nan
+    return float(x[m].corr(y[m]))
+
+
+def _compute_forward_returns(price_data: pd.DataFrame) -> pd.DataFrame:
+    """
+    Build a snapshot per ticker with forward returns measured from
+    trailing windows ending at the latest available date in price_data.
+    """
+    px = price_data.sort_values(["ticker", "date"]).copy()
+    out = []
+
+    for ticker, g in px.groupby("ticker", sort=False):
+        g = g.sort_values("date")
+        closes = g["close"].astype(float).values
+
+        # need enough points for 3m (63 trading days) and 1m (21)
+        if len(closes) < 63:
+            continue
+
+        last = closes[-1]
+        r1m = last / closes[-21] - 1 if len(closes) >= 21 else np.nan
+        r3m = last / closes[-63] - 1
+        rytd = last / closes[0] - 1  # "since start of available history"
+
+        out.append({"ticker": ticker, "fwd_1m": r1m, "fwd_3m": r3m, "fwd_ytd": rytd})
+
+    return pd.DataFrame(out)
+
+
+def calculate_signal_quality(df: pd.DataFrame, price_data: pd.DataFrame) -> Dict:
+    """
+    Real signal quality metrics (NO simulation):
+      - IC vs forward returns
+      - Hit rates for all deciles
+      - Decile spreads for 1m/3m/ytd
+
+    Returns a dict that is BACKWARDS COMPATIBLE with existing UI:
+      signal_quality["ic"]["weighted_divergence"] exists (alias)
+      signal_quality["decile_spread"]["1m"/"3m"/"ytd"] exists
+      signal_quality["hit_rates"]["decile_1"... "decile_10"] exists
+    """
+
+    if df is None or df.empty:
+        raise ValueError("calculate_signal_quality: df is empty")
+
+    if price_data is None or price_data.empty:
+        raise ValueError("calculate_signal_quality: price_data is empty")
+
+    required_cols = {"ticker", "triage_decile", "triage_score"}
+    missing = required_cols - set(df.columns)
+    if missing:
+        raise ValueError(f"calculate_signal_quality: missing columns in df: {sorted(missing)}")
+
+    # ---------------------------------------------------------
+    # Forward returns snapshot
+    # ---------------------------------------------------------
+    fwd = _compute_forward_returns(price_data)
+    if fwd.empty:
+        raise ValueError("calculate_signal_quality: unable to compute forward returns (insufficient price history).")
+
+    merged = df.merge(fwd, on="ticker", how="left")
+
+    # ---------------------------------------------------------
+    # ICs (vs forward 1m)
+    # ---------------------------------------------------------
+    # UI expects these exact keys in multiple places:
+    # - model health panel uses revision_composite
+    # - factor_timing chart uses weighted_divergence
+    # We'll provide BOTH (same value).
+    factor_cols = [
+        "value_composite",
+        "quality_composite",
+        "momentum_composite",
+        # revision can be either in your df depending on pipeline naming:
+        "revision_composite",
+        "weighted_divergence",
+        "triage_score",
+    ]
+
+    # pick revision source column robustly
+    if "revision_composite" in merged.columns:
+        revision_col = "revision_composite"
+    elif "weighted_divergence" in merged.columns:
+        revision_col = "weighted_divergence"
+    else:
+        revision_col = None
+
+    ic = {}
+
+    if "value_composite" in merged.columns:
+        ic["value_composite"] = _safe_corr(merged["value_composite"], merged["fwd_1m"])
+    else:
+        ic["value_composite"] = np.nan
+
+    if "quality_composite" in merged.columns:
+        ic["quality_composite"] = _safe_corr(merged["quality_composite"], merged["fwd_1m"])
+    else:
+        ic["quality_composite"] = np.nan
+
+    if "momentum_composite" in merged.columns:
+        ic["momentum_composite"] = _safe_corr(merged["momentum_composite"], merged["fwd_1m"])
+    else:
+        ic["momentum_composite"] = np.nan
+
+    if revision_col is not None:
+        rev_ic = _safe_corr(merged[revision_col], merged["fwd_1m"])
+    else:
+        rev_ic = np.nan
+
+    # Provide BOTH keys for UI compatibility
+    ic["revision_composite"] = rev_ic
+    ic["weighted_divergence"] = rev_ic
+
+    ic["triage_score"] = _safe_corr(merged["triage_score"], merged["fwd_1m"])
+
+    # ---------------------------------------------------------
+    # Decile returns (all deciles) for each horizon
+    # ---------------------------------------------------------
+    decile_returns = {}
+    for horizon in ["fwd_1m", "fwd_3m", "fwd_ytd"]:
+        if horizon in merged.columns:
+            decile_returns[horizon] = (
+                merged.groupby("triage_decile")[horizon]
+                .mean()
+                .sort_index()
+                .to_dict()
+            )
+        else:
+            decile_returns[horizon] = {}
+
+    # ---------------------------------------------------------
+    # Hit rates (all deciles) using forward 1m > 0
+    # ---------------------------------------------------------
+    hit_rates = {}
+    for dec in range(1, 11):
+        sub = merged[merged["triage_decile"] == dec]
+        hit_rates[f"decile_{dec}"] = float((sub["fwd_1m"] > 0).mean()) if len(sub) else np.nan
+
+    # ---------------------------------------------------------
+    # Decile spread: Decile 1 minus Decile 10
+    # ---------------------------------------------------------
+    decile_spread = {}
+    for horizon_key, out_key in [("fwd_1m", "1m"), ("fwd_3m", "3m"), ("fwd_ytd", "ytd")]:
+        d = merged.groupby("triage_decile")[horizon_key].mean()
+        if 1 in d.index and 10 in d.index:
+            decile_spread[out_key] = float(d.loc[1] - d.loc[10])
+        else:
+            decile_spread[out_key] = np.nan
+
+    return {
+        "ic": ic,
+        "hit_rates": hit_rates,
+        "decile_spread": decile_spread,
+        "decile_returns": decile_returns,  # not used by UI yet, but valuable later
+    }

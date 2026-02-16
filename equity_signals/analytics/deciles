@@ -1,0 +1,23 @@
+import pandas as pd
+import numpy as np
+
+def assign_deciles(df: pd.DataFrame, score_col: str = "triage_score") -> pd.DataFrame:
+    df = df.copy()
+
+    # Rank with NaNs pushed to the bottom
+    r = df[score_col].replace([np.inf, -np.inf], np.nan)
+    rank_pct = r.rank(pct=True, na_option="bottom") * 100
+
+    percentiles = [0, 5, 15, 25, 35, 50, 65, 75, 85, 95, 100]
+
+    dec = pd.cut(
+        rank_pct,
+        bins=percentiles,
+        labels=list(range(10, 0, -1)),
+        include_lowest=True,
+    )
+
+    # Nullable int, then fill anything still missing (should be rare)
+    df["triage_decile"] = dec.astype("Int64").fillna(10)
+
+    return df

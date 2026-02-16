@@ -1,0 +1,64 @@
+import pandas as pd
+import numpy as np
+import plotly.graph_objects as go
+from ui.components import ProDesign
+
+
+def create_sector_rotation_chart(composite_history: pd.DataFrame,
+                                 universe: pd.DataFrame) -> go.Figure:
+    """
+    Sector rotation heatmap over time.
+    Uses mean triage_score per sector per month.
+    """
+
+    if composite_history is None or composite_history.empty:
+        fig = go.Figure()
+        fig.add_annotation(text="No history available",
+                           xref="paper", yref="paper",
+                           x=0.5, y=0.5,
+                           showarrow=False)
+        return fig
+
+    df = composite_history.copy()
+    df["date"] = pd.to_datetime(df["date"])
+
+    # merge sector info
+    df = df.merge(
+        universe[["ticker", "sector"]],
+        on="ticker",
+        how="left"
+    )
+
+    df["month"] = df["date"].dt.to_period("M").dt.to_timestamp()
+
+    sector_month = (
+        df.groupby(["month", "sector"])["triage_score"]
+          .mean()
+          .reset_index()
+    )
+
+    pivot = sector_month.pivot(index="sector",
+                               columns="month",
+                               values="triage_score")
+
+    # normalize across sectors per month
+    pivot_z = (pivot - pivot.mean()) / pivot.std()
+
+    fig = go.Figure(
+        data=go.Heatmap(
+            z=pivot_z.values,
+            x=pivot_z.columns,
+            y=pivot_z.index,
+            colorscale="balance",
+            zmid=0,
+            colorbar=dict(title="Relative Positioning")
+        )
+    )
+
+    fig.update_layout(**ProDesign.plotly_layout(
+        "Sector Rotation Over Time",
+        "Relative model positioning by sector",
+        500
+    ))
+
+    return fig

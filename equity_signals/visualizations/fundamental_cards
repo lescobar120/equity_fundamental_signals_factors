@@ -1,0 +1,169 @@
+
+import pandas as pd
+from ipywidgets import HTML
+from ui.components import Colors
+
+
+def build_earnings_card(stock):
+    return HTML(f"""
+    <div style='background:{Colors.BG_CARD}; padding:16px; border:1px solid {Colors.BORDER};'>
+        <div style='font-weight:600; margin-bottom:8px; color:{Colors.TEXT_PRIMARY};'>
+            Earnings Calendar
+        </div>
+        <div style='font-size:12px; line-height:1.8; color:{Colors.TEXT_SECONDARY};'>
+            Next Report:
+            <span style='color:{Colors.TEXT_PRIMARY}; font-weight:600;'>
+                {stock['next_earnings_date'].strftime('%b %d, %Y')}
+            </span><br>
+            Days Away:
+            <span style='color:{Colors.WARNING if stock["days_to_earnings"] < 30 else Colors.TEXT_PRIMARY};'>
+                {stock['days_to_earnings']} days
+            </span>
+        </div>
+    </div>
+    """)
+
+def build_revision_summary_card(stock):
+    # breadth (contributors) — normalized already (decimal)
+    rev_7d = stock.get('eps_revision_7d', 0)
+    rev_30d = stock.get('eps_revision_30d', 0)
+    rev_60d = stock.get('eps_revision_60d', 0)
+    rev_90d = stock.get('eps_revision_90d', 0)
+
+    # consensus percent change (actual consensus EPS change)
+    cons_7d = stock.get('consensus_eps_change_7d', None)
+    cons_30d = stock.get('consensus_eps_change_30d', None)
+    cons_60d = stock.get('consensus_eps_change_60d', None)
+    cons_90d = stock.get('consensus_eps_change_90d', None)
+
+    # Determine trend headline based on consensus change (prefer actual consensus movement)
+    headline_metric = cons_30d if cons_30d is not None else rev_30d
+    if pd.notna(headline_metric) and headline_metric > 0:
+        trend = "Consensus Up"
+        trend_color = Colors.POSITIVE
+    elif pd.notna(headline_metric) and headline_metric < 0:
+        trend = "Consensus Down"
+        trend_color = Colors.NEGATIVE
+    else:
+        trend = "Mixed"
+        trend_color = Colors.NEUTRAL
+
+    # format helpers
+    def pct_html(v):
+        return "N/A" if v is None or pd.isna(v) else f"{v:+.1%}"
+
+    # build HTML: two-column small table showing Breadth & Consensus % change
+    revisions_html = f"""
+    <div style='background: {Colors.BG_CARD}; padding: 12px; border: 1px solid {Colors.BORDER};'>
+      <div style='font-weight: 600; margin-bottom: 10px; color: {Colors.TEXT_PRIMARY};'>Estimate Revision Summary</div>
+      <div style='display:flex; gap:12px;'>
+        <div style='flex:1;'>
+          <div style='font-size:12px; color:{Colors.TEXT_SECONDARY};'>Contributor Breadth (Net Up - Net Down) — normalized</div>
+          <div style='font-weight:700; margin-top:6px;'>
+            7d: <span style='color:{Colors.get_performance_color(rev_7d)}'>{rev_7d:+.1%}</span><br>
+            30d: <span style='color:{Colors.get_performance_color(rev_30d)}'>{rev_30d:+.1%}</span><br>
+            60d: <span style='color:{Colors.get_performance_color(rev_60d)}'>{rev_60d:+.1%}</span><br>
+            90d: <span style='color:{Colors.get_performance_color(rev_90d)}'>{rev_90d:+.1%}</span>
+          </div>
+        </div>
+
+        <div style='flex:1;'>
+          <div style='font-size:12px; color:{Colors.TEXT_SECONDARY};'>Consensus EPS change (actual)</div>
+          <div style='font-weight:700; margin-top:6px;'>
+            7d: <span style='color:{Colors.get_performance_color(cons_7d if cons_7d is not None else 0)}'>{pct_html(cons_7d)}</span><br>
+            30d: <span style='color:{Colors.get_performance_color(cons_30d if cons_30d is not None else 0)}'>{pct_html(cons_30d)}</span><br>
+            60d: <span style='color:{Colors.get_performance_color(cons_60d if cons_60d is not None else 0)}'>{pct_html(cons_60d)}</span><br>
+            90d: <span style='color:{Colors.get_performance_color(cons_90d if cons_90d is not None else 0)}'>{pct_html(cons_90d)}</span>
+          </div>
+        </div>
+      </div>
+
+      <div style='margin-top:10px; color:{Colors.TEXT_SECONDARY}; font-size:12px;'>
+        <strong>Trend:</strong> <span style='color:{trend_color}; font-weight:700;'>{trend}</span>
+      </div>
+    </div>
+    """
+    return HTML(revisions_html)
+
+    
+# def build_revision_summary_card(stock):
+
+#     # ENHANCED: Estimate revision trends with momentum analysis
+#     rev_7d = stock['eps_revision_7d']
+#     rev_30d = stock['eps_revision_30d']
+#     rev_60d = stock['eps_revision_60d']
+#     rev_90d = stock['eps_revision_90d']
+    
+#     # Determine trend
+#     if rev_7d > 0 and rev_30d > 0 and rev_60d > 0:
+#         trend = "Accelerating Up"
+#         trend_color = Colors.POSITIVE
+#     elif rev_7d > 0 and rev_30d > 0:
+#         trend = "Improving"
+#         trend_color = Colors.POSITIVE
+#     elif rev_7d < 0 and rev_30d < 0 and rev_60d < 0:
+#         trend = "Deteriorating"
+#         trend_color = Colors.NEGATIVE
+#     elif rev_7d < 0 and rev_30d < 0:
+#         trend = "Declining"
+#         trend_color = Colors.NEGATIVE
+#     else:
+#         trend = "Mixed"
+#         trend_color = Colors.NEUTRAL
+    
+#     revisions_html = f"""
+#     <div style='background: {Colors.BG_CARD}; padding: 16px; border: 1px solid {Colors.BORDER};'>
+#         <div style='font-weight: 600; margin-bottom: 12px; color: {Colors.TEXT_PRIMARY};'>Estimate Revision Trend</div>
+#         <div style='color: {Colors.TEXT_SECONDARY}; font-size: 12px; line-height: 1.8;'>
+#             Last 7 Days: <span style='color: {Colors.get_performance_color(rev_7d)}; font-weight: 600;'>{rev_7d:+.1%}</span><br>
+#             Last 30 Days: <span style='color: {Colors.get_performance_color(rev_30d)}; font-weight: 600;'>{rev_30d:+.1%}</span><br>
+#             Last 60 Days: <span style='color: {Colors.get_performance_color(rev_60d)}; font-weight: 600;'>{rev_60d:+.1%}</span><br>
+#             Last 90 Days: <span style='color: {Colors.get_performance_color(rev_90d)}; font-weight: 600;'>{rev_90d:+.1%}</span><br>
+#             <strong>Trend: <span style='color: {trend_color}; font-weight: 700;'>{trend}</span></strong>
+#         </div>
+#     </div>
+#     """
+
+#     return HTML(revisions_html)
+
+def build_analyst_coverage_card(stock):
+    # Analyst coverage
+    analyst_html = f"""
+    <div style='background: {Colors.BG_CARD}; padding: 16px; border: 1px solid {Colors.BORDER};'>
+        <div style='font-weight: 600; margin-bottom: 12px; color: {Colors.TEXT_PRIMARY};'>Analyst Coverage</div>
+        <div style='color: {Colors.TEXT_SECONDARY}; font-size: 12px; line-height: 1.8;'>
+            Count: <span style='color: {Colors.TEXT_PRIMARY}; font-weight: 600;'>{stock['analyst_count']}</span><br>
+            Recent Change: <span style='color: {Colors.get_performance_color(stock['analyst_count_change'])}; font-weight: 600;'>{int(stock.get('analyst_count_change', 0)):+d}
+</span><br>
+            Consensus: <span style='color: {Colors.POSITIVE if stock['estimate_consensus'] == "High" else Colors.WARNING if stock['estimate_consensus'] == "Medium" else Colors.NEGATIVE};'>{stock['estimate_consensus']}</span>
+        </div>
+    </div>
+    """
+
+    return HTML(analyst_html)
+
+
+def build_valuation_card(stock):
+    # Peer relative valuation
+    pe_vs = stock['pe_vs_sector_avg']
+    ev_vs = stock['ev_ebitda_vs_sector_avg']
+    fcf_vs = stock['fcf_yield_vs_sector_avg']
+    
+    valuation_html = f"""
+    <div style='background: {Colors.BG_CARD}; padding: 16px; border: 1px solid {Colors.BORDER};'>
+        <div style='font-weight: 600; margin-bottom: 12px; color: {Colors.TEXT_PRIMARY};'>Peer Relative Valuation</div>
+        <div style='color: {Colors.TEXT_SECONDARY}; font-size: 12px; line-height: 1.8;'>
+            P/E vs Sector: <span style='color: {Colors.get_performance_color(-pe_vs)}; font-weight: 600;'>{pe_vs:+.1%}</span> {'(Cheaper)' if pe_vs < 0 else '(Expensive)'}<br>
+            EV/EBITDA vs Sector: <span style='color: {Colors.get_performance_color(-ev_vs)}; font-weight: 600;'>{ev_vs:+.1%}</span> {'(Cheaper)' if ev_vs < 0 else '(Expensive)'}<br>
+            FCF Yield vs Sector: <span style='color: {Colors.get_performance_color(fcf_vs)}; font-weight: 600;'>{fcf_vs:+.1%}</span> {'(Better)' if fcf_vs > 0 else '(Worse)'}
+        </div>
+    </div>
+    """
+
+    return HTML(valuation_html)
+
+
+    
+
+
+    

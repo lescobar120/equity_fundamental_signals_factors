@@ -1,0 +1,626 @@
+import numpy as np
+import pandas as pd
+from datetime import datetime, timedelta
+from typing import Dict, List, Tuple, Optional
+import warnings
+warnings.filterwarnings('ignore')
+
+import bql 
+
+# ============================================================================
+# DATA LAYER - BQL INTEGRATION POINTS
+# ============================================================================
+
+class DataProvider:
+    """Data provider with clear BQL integration points"""
+    
+    def __init__(self):
+        try:
+            import bql
+            self.bq = bql.Service()
+            print("✓ BQL connection established")
+        except Exception as e:
+            raise RuntimeError("BQL connection failed — no fallback allowed.") from e
+    
+    def get_universe(self) -> pd.DataFrame:
+        """
+        Get stock universe with metadata
+        
+        Returns DataFrame with columns:
+            - ticker: Composite ticker symbol (e.g., 'AAPL US Equity')
+            - name: Company name
+            - sector: GICS sector name
+            - market_cap: Market capitalization (simulated for now)
+        """
+        
+        return self._get_universe_bql()
+
+    
+    def _get_universe_bql(self) -> pd.DataFrame:
+        """Get real universe data from Bloomberg via BQL"""
+        import bql
+        
+        print("Fetching S&P 500 constituents from Bloomberg...")
+        
+        # Get S&P 500 members and translate to composite tickers
+        univ = self.bq.univ.translatesymbols(
+            self.bq.univ.members('SPX Index'),
+            targetidtype='composite'
+        )
+        
+        # Define security master data to retrieve
+        security_master_data = {
+            "name": self.bq.data.name(),
+            "gics_sector": self.bq.data.classification_name("gics", "1"),
+            "country_domicile": self.bq.data.cntry_of_domicile(),
+            "crncy": self.bq.data.crncy()
+        }
+        
+        # Execute BQL request
+        security_master_req = bql.Request(univ, security_master_data)
+        security_master_res = self.bq.execute(security_master_req)
+        
+        # Convert response to DataFrame
+        # BQL returns a generator where each element can be converted to a dataframe
+        frames = [r.df() for r in security_master_res]
+        df = pd.concat(frames, axis=1)
+        
+        # Reset index to make ID (ticker) a column
+        df = df.reset_index()
+        
+        # Rename columns to match expected structure
+        df = df.rename(columns={
+            'ID': 'ticker',
+            'name': 'name',
+            'gics_sector': 'sector',
+            'country_domicile': 'country_domicile',
+            'crncy': 'crncy'
+        })
+        
+        # Filter for US equities only
+        df = df[df['country_domicile'] == 'US'].copy()
+        
+        # Clean up sector names (remove any None/NaN)
+        df['sector'] = df['sector'].fillna('Unknown')
+        
+        # Add simulated market cap for now (Phase 3 will replace with real data)
+        np.random.seed(42)
+        df['market_cap'] = np.random.lognormal(mean=10, sigma=1.5, size=len(df)) * 1e9
+        
+        # Keep only required columns
+        df = df[['ticker', 'name', 'sector', 'market_cap']].copy()
+        
+        # Validate data quality
+        self._validate_universe_data(df)
+        
+        print(f"✓ Loaded {len(df)} stocks from S&P 500")
+        print(f"  Sectors: {df['sector'].nunique()}")
+        print(f"  Top sectors: {df['sector'].value_counts().head(3).to_dict()}")
+        
+        return df
+    
+    
+    def _validate_universe_data(self, df: pd.DataFrame) -> None:
+        """Validate universe data quality"""
+        
+        # Check required columns
+        required_cols = ['ticker', 'name', 'sector', 'market_cap']
+        missing_cols = set(required_cols) - set(df.columns)
+        if missing_cols:
+            raise ValueError(f"Missing required columns: {missing_cols}")
+        
+        # Check for nulls
+        null_counts = df[required_cols].isnull().sum()
+        if null_counts.any():
+            print(f"⚠ Warning: Found null values:\n{null_counts[null_counts > 0]}")
+        
+        # Check data ranges
+        if (df['market_cap'] <= 0).any():
+            print("⚠ Warning: Found non-positive market caps")
+        
+        # Check for duplicates
+        if df['ticker'].duplicated().any():
+            print("⚠ Warning: Found duplicate tickers")
+            df.drop_duplicates(subset=['ticker'], keep='first', inplace=True)
+    
+    def get_pricing_data(self, tickers: List[str], lookback_days: int = 756) -> pd.DataFrame:
+        """
+        Get historical pricing data with market data
+        
+        Returns DataFrame with columns:
+            - ticker: Security identifier
+            - date: Trading date
+            - close: Closing price
+            - volume: Trading volume
+            - market_cap: Market capitalization
+            - ev: Enterprise value
+            - shares_out: Shares outstanding
+            - daily_return: Daily return
+        """
+        
+        return self._get_pricing_data_bql(tickers, lookback_days)
+
+    
+    def _get_pricing_data_bql(self, tickers: List[str], lookback_days: int = 756) -> pd.DataFrame:
+        """Get real pricing data from Bloomberg via BQL"""
+        import bql
+        
+        print(f"Fetching {lookback_days} days of market data from Bloomberg...")
+        
+        # Define date range (~3 years for 756 trading days)
+        _range = self.bq.func.range("-3y", "0d")
+        
+        # Define market data fields
+        market_data = {
+            "price": self.bq.data.px_last(dates=_range, fill="prev"),
+            "volume": self.bq.data.px_volume(dates=_range, fill="prev"),
+            "mkt_cap": self.bq.data.cur_mkt_cap(dates=_range, fill="prev"),
+            "ev": self.bq.data.curr_entp_val(dates=_range, fill="prev"),
+            "sh_out": self.bq.data.eqy_sh_out(dates=_range, fill="prev"),
+        }
+        
+        # Execute BQL request
+        market_req = bql.Request(tickers, market_data)
+        market_res = self.bq.execute(market_req)
+        
+        # Convert response to DataFrames and merge
+        dfs_to_merge = []
+        
+        for result in market_res:
+            df_result = result.df()
+            
+            if df_result.empty:
+                continue
+            
+            # Reset index to get ID and DATE as columns
+            df_result = df_result.reset_index()
+            
+            # Standardize date column name
+            # Different fields may use different date column names (DATE, AS_OF_DATE, etc.)
+            date_col = None
+            for col in ['DATE', 'AS_OF_DATE', 'date', 'as_of_date']:
+                if col in df_result.columns:
+                    date_col = col
+                    break
+            
+            if date_col and date_col != 'date':
+                df_result = df_result.rename(columns={date_col: 'date'})
+            
+            # Rename ID column if present
+            if 'ID' in df_result.columns:
+                df_result = df_result.rename(columns={'ID': 'ticker'})
+            
+            dfs_to_merge.append(df_result)
+        
+        if not dfs_to_merge:
+            raise RuntimeError("No pricing data returned from BQL.")
+
+        
+        # Merge all DataFrames on (ticker, date)
+        df = dfs_to_merge[0]
+        for next_df in dfs_to_merge[1:]:
+            df = df.merge(next_df, on=['ticker', 'date'], how='outer')
+        
+        # Rename columns to standard names
+        rename_map = {
+            'price': 'close',
+            'mkt_cap': 'market_cap',
+            'sh_out': 'shares_out'
+        }
+        df = df.rename(columns=rename_map)
+        
+        # Drop metadata columns we don't need
+        cols_to_drop = ['CURRENCY', 'REVISION_DATE', 'PERIOD_END_DATE', 'currency', 'revision_date', 'period_end_date']
+        df = df.drop(columns=[col for col in cols_to_drop if col in df.columns], errors='ignore')
+        
+        # Ensure we have required columns
+        required_cols = ['ticker', 'date', 'close']
+        if not all(col in df.columns for col in required_cols):
+            print(f"⚠ Missing required columns, falling back to simulated data")
+            print(f"  Required: {required_cols}")
+            print(f"  Available: {df.columns.tolist()}")
+            return 
+        
+        # Sort by ticker and date
+        df = df.sort_values(['ticker', 'date'])
+        
+        # Forward fill missing values (common in Bloomberg data)
+        numeric_cols = ['close', 'volume', 'market_cap', 'ev', 'shares_out']
+        for col in numeric_cols:
+            if col in df.columns:
+                df[col] = df.groupby('ticker')[col].fillna(method='ffill')
+        
+        # Calculate daily returns
+        df['daily_return'] = df.groupby('ticker')['close'].pct_change()
+        
+        # Drop rows with no price data
+        df = df.dropna(subset=['close'])
+        
+        # Keep only relevant columns in proper order
+        final_cols = ['ticker', 'date', 'close', 'volume', 'market_cap', 'ev', 'shares_out', 'daily_return']
+        df = df[[col for col in final_cols if col in df.columns]]
+        
+        print(f"✓ Loaded {len(df)} price observations across {df['ticker'].nunique()} stocks")
+        print(f"  Date range: {df['date'].min()} to {df['date'].max()}")
+        print(f"  Avg observations per stock: {len(df) / df['ticker'].nunique():.0f}")
+        
+        return df
+
+    def get_fundamental_data(self, tickers: List[str]) -> pd.DataFrame:
+        """
+        Snapshot fundamentals only (no history).
+        Used for scoring, deciles, waterfall, raw factors.
+        """
+    
+        return self._get_fundamental_data_bql_snapshot(tickers)
+    
+    
+    def _get_fundamental_data_bql_snapshot(self, tickers: List[str]) -> pd.DataFrame:
+        """
+        Pull latest valuation + latest annual fundamentals only.
+        """
+    
+        print("Fetching snapshot fundamentals from Bloomberg...")
+    
+        # -------------------------------
+        # Valuation snapshot (latest)
+        # -------------------------------
+    
+        valuation_fields = {
+            "ev_ebitda": self.bq.data.ev_to_ebitda(fill="prev"),
+            "pe_ratio": self.bq.data.pe_ratio(fill="prev"),
+        }
+    
+        valuation_req = bql.Request(tickers, valuation_fields)
+        valuation_res = self.bq.execute(valuation_req)
+    
+        val_frames = []
+        for result in valuation_res:
+            df = result.df().reset_index()
+            df = df.rename(columns={"ID": "ticker"})
+            val_frames.append(df)
+    
+        ev_df = val_frames[0][["ticker", "ev_ebitda"]]
+        pe_df = val_frames[1][["ticker", "pe_ratio"]]
+    
+        valuation_snapshot = ev_df.merge(pe_df, on="ticker", how="inner")
+    
+        # -------------------------------------
+        # Annual fundamentals (fpo = 0 only)
+        # -------------------------------------
+    
+        fundamental_fields = {
+            "fcf_yield": self.bq.data.free_cash_flow_yield(fpt="A", fpo="0", fill="prev"),
+            "roic": self.bq.data.operating_roic(fpt="A", fpo="0"),
+            "gross_margin": self.bq.data.is_comp_gross_margin_percentage(fpt="A", fpo="0"),
+            "debt_to_equity": self.bq.data.tot_debt_to_com_eqy(fpt="A", fpo="0"),
+            "interest_coverage": self.bq.data.interest_coverage_ratio(fpt="A", fpo="0"),
+        }
+    
+        fundamental_req = bql.Request(tickers, fundamental_fields)
+        fundamental_res = self.bq.execute(fundamental_req)
+    
+        fund_frames = []
+        for result in fundamental_res:
+            df = result.df().reset_index()
+            df = df.rename(columns={"ID": "ticker"})
+            fund_frames.append(df)
+    
+        fundamentals_snapshot = fund_frames[0]
+        for df in fund_frames[1:]:
+            fundamentals_snapshot = fundamentals_snapshot.merge(df, on="ticker", how="inner")
+    
+        # -------------------------------------
+        # ROIC Stability (needs history)
+        # -------------------------------------
+    
+        roic_history = self.get_fundamental_history(tickers)[["ticker", "date", "roic"]]
+    
+        roic_vol = (
+            roic_history
+            .groupby("ticker")["roic"]
+            .std()
+            .reset_index()
+            .rename(columns={"roic": "roic_std"})
+        )
+    
+        roic_vol["roic_stability"] = 1 / (1 + roic_vol["roic_std"])
+    
+        max_val = roic_vol["roic_stability"].max()
+        if max_val and max_val > 0:
+            roic_vol["roic_stability"] = roic_vol["roic_stability"] / max_val
+        else:
+            roic_vol["roic_stability"] = 0
+    
+        roic_vol = roic_vol[["ticker", "roic_stability"]]
+    
+        # -------------------------------------
+        # Final merge
+        # -------------------------------------
+    
+        fundamentals = valuation_snapshot.merge(
+            fundamentals_snapshot,
+            on="ticker",
+            how="inner"
+        )
+    
+        fundamentals = fundamentals.merge(
+            roic_vol,
+            on="ticker",
+            how="left"
+        )
+    
+        fundamentals = fundamentals.fillna(0)
+    
+        print(f"✓ Built snapshot fundamentals for {len(fundamentals)} securities")
+    
+        return fundamentals
+
+
+    def get_fundamental_history(self, tickers: List[str]) -> pd.DataFrame:
+        """
+        Returns clean history dataframe:
+          ticker | date | ev_ebitda | pe_ratio | fcf_yield | roic | gross_margin | debt_to_equity | interest_coverage
+        Valuation series is daily; annual fundamentals are step-filled forward.
+        """
+    
+        print("Fetching fundamental history from Bloomberg...")
+    
+        _range = self.bq.func.range("-3y", "0d")
+        _fpo_range = self.bq.func.range("-5", "0")
+    
+        META = {
+            "REVISION_DATE", "PERIOD_END_DATE", "PERIOD", "PERIOD_OFFSET",
+            "ACT_EST_DATA", "SAMPLING_DATE", "Partial Errors", "CURRENCY"
+        }
+    
+        def _result_to_metric_df(result) -> pd.DataFrame:
+            df = result.df().reset_index()
+            # Find date column
+            date_col = "AS_OF_DATE" if "AS_OF_DATE" in df.columns else ("DATE" if "DATE" in df.columns else None)
+            if date_col is None:
+                raise ValueError(f"No date column found in BQL result: {df.columns.tolist()}")
+    
+            df = df.rename(columns={"ID": "ticker", date_col: "date"})
+            keep = ["ticker", "date"] + [c for c in df.columns if c not in (META | {"ticker", "date", "ID"})]
+            df = df[keep]
+            return df
+
+        def _result_to_periodic_metric_df(result) -> pd.DataFrame:
+            df = result.df().reset_index()
+            # Find date column
+            date_col = "PERIOD_END_DATE" if "PERIOD_END_DATE" in df.columns else ("REVISION_DATE" if "REVISION_DATE" in df.columns else None)
+            if date_col is None:
+                raise ValueError(f"No date column found in BQL result: {df.columns.tolist()}")
+    
+            df = df.rename(columns={"ID": "ticker", date_col: "date"})
+            keep = ["ticker", "date"] + [c for c in df.columns if c not in (META | {"ticker", "date", "ID"})]
+            df = df[keep]
+            return df
+    
+        # --- Valuation (daily)
+        valuation_fields = {
+            "ev_ebitda": self.bq.data.ev_to_ebitda(dates=_range, fill="prev").dropna(),
+            "pe_ratio": self.bq.data.pe_ratio(dates=_range, fill="prev").dropna(),
+        }
+        valuation_req = bql.Request(tickers, valuation_fields)
+        valuation_res = self.bq.execute(valuation_req)
+    
+        val_frames = [_result_to_metric_df(r) for r in valuation_res]
+        valuation_df = val_frames[0]
+        for nxt in val_frames[1:]:
+            valuation_df = valuation_df.merge(nxt, on=["ticker", "date"], how="outer")
+    
+        # --- Annual fundamentals (step series)
+        fundamental_fields = {
+            "fcf_yield": self.bq.data.free_cash_flow_yield(fpt="A", fpo=_fpo_range, fill="prev"),
+            "roic": self.bq.data.operating_roic(fpt="A", fpo=_fpo_range),
+            "gross_margin": self.bq.data.is_comp_gross_margin_percentage(fpt="A", fpo=_fpo_range),
+            "debt_to_equity": self.bq.data.tot_debt_to_com_eqy(fpt="A", fpo=_fpo_range),
+            "interest_coverage": self.bq.data.interest_coverage_ratio(fpt="A", fpo=_fpo_range),
+        }
+        fundamental_req = bql.Request(
+            tickers,
+            fundamental_fields,
+            preferences=bql.Preferences(addcols="all"),
+        )
+        fundamental_res = self.bq.execute(fundamental_req)
+    
+        fund_frames = [_result_to_periodic_metric_df(r) for r in fundamental_res]
+        fundamental_df = fund_frames[0]
+        for nxt in fund_frames[1:]:
+            fundamental_df = fundamental_df.merge(nxt, on=["ticker", "date"], how="outer")
+    
+        # --- Merge daily valuation dates with fundamentals and forward-fill fundamentals per ticker
+        # history = valuation_df.merge(fundamental_df, on=["ticker", "date"], how="left")
+        # history = history.sort_values(["ticker", "date"])
+    
+        # # ffill fundamentals within ticker
+        # ffill_cols = [c for c in ["fcf_yield","roic","gross_margin","debt_to_equity","interest_coverage"] if c in history.columns]
+        # history[ffill_cols] = history.groupby("ticker")[ffill_cols].ffill()
+
+        valuation_df = valuation_df.sort_values(["ticker", "date"])
+        fundamental_df = fundamental_df.sort_values(["ticker", "date"])
+        
+        history_list = []
+        
+        for ticker, vdf in valuation_df.groupby("ticker"):
+            fdf = fundamental_df[fundamental_df["ticker"] == ticker]
+            
+            if fdf.empty:
+                merged = vdf.copy()
+            else:
+                merged = pd.merge_asof(
+                    vdf.sort_values("date"),
+                    fdf.sort_values("date"),
+                    on="date",
+                    by="ticker",
+                    direction="backward"
+                )
+            
+            history_list.append(merged)
+        
+        history = pd.concat(history_list, ignore_index=True)
+
+    
+        print(f"✓ Built clean fundamental history: {len(history)} rows, {history['ticker'].nunique()} tickers")
+        return history
+
+    
+    def get_estimate_data(self, tickers: List[str]) -> pd.DataFrame:
+        """
+        Snapshot estimate + contributor metrics (real BQL)
+        """
+    
+        print("Fetching estimate snapshot from Bloomberg...")
+    
+        univ = tickers
+    
+        current = {
+            "next_earnings_date": self.bq.data.expected_report_dt(),
+            "days_to_earnings": self.bq.data.expected_report_dt() - self.bq.func.Today(),
+    
+            "eps_consensus_1fq": self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+            "target_consensus": self.bq.data.best_target_price(fill='prev'),
+    
+            "eps_contributor_count": self.bq.data.contributor_count(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev')
+            ),
+    
+            "eps_contributor_net_up_1w": self.bq.data.contributor_revisions(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                revision_type="NETUP",
+                revision_window="1W"
+            ),
+            
+            "eps_contributor_net_dn_1w": self.bq.data.contributor_revisions(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                revision_type="NETDN",
+                revision_window="1W"
+            ),
+            
+            "eps_contributor_net_up_1m": self.bq.data.contributor_revisions(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                revision_type="NETUP",
+                revision_window="1M"
+            ),
+            
+            "eps_contributor_net_dn_1m": self.bq.data.contributor_revisions(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                revision_type="NETDN",
+                revision_window="1M"
+            ),
+            
+            "eps_contributor_net_up_2m": self.bq.data.contributor_revisions(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                revision_type="NETUP",
+                revision_window="2M"
+            ),
+            
+            "eps_contributor_net_dn_2m": self.bq.data.contributor_revisions(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                revision_type="NETDN",
+                revision_window="2M"
+            ),
+            
+            "eps_contributor_net_up_3m": self.bq.data.contributor_revisions(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                revision_type="NETUP",
+                revision_window="3M"
+            ),
+            
+            "eps_contributor_net_dn_3m": self.bq.data.contributor_revisions(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                revision_type="NETDN",
+                revision_window="3M"
+            ),
+
+            "eps_contributor_net_add_1m": self.bq.data.contributor_revisions(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                revision_type="NETADD",
+                revision_window="1M"
+            ),
+            
+            "eps_contributor_net_drop_1m": self.bq.data.contributor_revisions(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                revision_type="NETDROP",
+                revision_window="1M"
+            ),
+
+    
+            "eps_contributor_std": self.bq.data.contributor_stats(
+                self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='Q', fill='prev'),
+                stat_type="STD"
+            ),
+        }
+    
+        req = bql.Request(univ, current)
+        res = self.bq.execute(req)
+    
+        frames = []
+        for r in res:
+            df = r.df().reset_index()
+            df = df.rename(columns={"ID": "ticker"})
+            frames.append(df)
+    
+        df = frames[0]
+        for nxt in frames[1:]:
+            df = df.merge(nxt, on="ticker", how="outer")
+    
+        print(f"✓ Built estimate snapshot for {len(df)} securities")
+    
+        return df
+
+
+    def get_estimate_history(self, tickers: List[str], lookback_years: int = 3) -> pd.DataFrame:
+        """
+        Daily consensus EPS + target history
+        """
+    
+        print("Fetching estimate history from Bloomberg...")
+    
+        _range = self.bq.func.range(f"-{lookback_years}y", "0d")
+    
+        history = {
+            "eps_consensus_1fq": self.bq.data.is_comp_eps_adjusted(
+                fpo='1', fpt='Q', dates=_range, fill="prev"
+            ).dropna(),
+    
+            "target_consensus": self.bq.data.best_target_price(
+                dates=_range, fill="prev"
+            ).dropna(),
+        }
+    
+        req = bql.Request(
+            tickers,
+            history,
+            preferences=bql.Preferences(addcols='all')
+        )
+    
+        res = self.bq.execute(req)
+    
+        frames = []
+        for r in res:
+            df = r.df().reset_index()
+    
+            date_col = None
+            for c in ["AS_OF_DATE", "DATE"]:
+                if c in df.columns:
+                    date_col = c
+                    break
+    
+            df = df.rename(columns={"ID": "ticker", date_col: "date"})
+            frames.append(df[["ticker", "date"] + [c for c in df.columns if c not in ["ticker", "date"]]])
+    
+        df = frames[0]
+        for nxt in frames[1:]:
+            df = df.merge(nxt, on=["ticker", "date"], how="outer")
+    
+        df = df.sort_values(["ticker", "date"])
+    
+        print(f"✓ Built estimate history with {len(df)} rows")
+    
+        return df
+
+    
+

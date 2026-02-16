@@ -1,0 +1,177 @@
+"""
+CHART WRAPPER (Stable / Updatable)
+
+Phase 1/2 upgrades:
+    - Persistent root widget (stable identity)
+    - render() returns same widget each time
+    - Optional registry hook: dashboard + card_id
+    - IMPORTANT: auto-wrap Plotly Figure -> FigureWidget (fixes TraitError)
+"""
+
+from __future__ import annotations
+
+import ipywidgets as widgets
+
+from ui.theme.spacing import SPACING
+from ui.theme.colors import COLORS
+from ui.theme.typography import TYPE
+
+
+CHART_HEIGHTS = {
+    "compact": 280,
+    "standard": 360,
+    "expanded": 440,
+    "tall": 520,
+    "xl": 640,
+}
+
+
+def _is_widget(obj) -> bool:
+    return isinstance(obj, widgets.Widget)
+
+
+def _is_plotly_figure(obj) -> bool:
+    # Avoid importing plotly unless we need it
+    return hasattr(obj, "to_plotly_json") and hasattr(obj, "update_layout") and not _is_widget(obj)
+
+
+def _to_figure_widget(fig_or_widget):
+    """
+    Accepts:
+      - ipywidget (returned as-is)
+      - plotly FigureWidget (returned as-is)
+      - plotly Figure (wrapped into FigureWidget)
+    """
+    if _is_widget(fig_or_widget):
+        return fig_or_widget
+
+    # Likely a plotly Figure (or compatible). Wrap.
+    if _is_plotly_figure(fig_or_widget):
+        import plotly.graph_objects as go  # local import to keep base import light
+        return go.FigureWidget(fig_or_widget)
+
+    # Unknown non-widget object; return as-is (will likely error, but explicit)
+    return fig_or_widget
+
+
+class ChartCard:
+    """
+    NOTE:
+    - This class intentionally does NOT inherit from ipywidgets.Widget.
+      It returns a persistent widget via render().
+    - This keeps your current usage unchanged while enabling stable,
+      in-place updates later.
+    """
+
+    def __init__(
+        self,
+        figure,
+        title=None,
+        height="standard",
+        show_plotly_title=False,
+        summary=None,
+        summary_placement=None,
+        #*,
+        dashboard=None,
+        card_id: str | None = None,
+    ):
+        self.figure = figure
+        self.title = title
+        self.height = height
+        self.show_plotly_title = show_plotly_title
+        self.summary = summary
+        self.summary_placement = summary_placement
+
+        # Persistent internal payload container (what we swap later)
+        self._content_box = widgets.VBox([])
+
+        # Persistent root widget (stable identity)
+        self._root = widgets.VBox(
+            [self._content_box],
+            layout=widgets.Layout(
+                padding=SPACING["card_padding"],
+                margin=f"0 0 {SPACING['card_gap']} 0",
+                border=f"1px solid {COLORS['border_subtle']}",
+                width="100%",
+            ),
+        )
+
+        # Optional registration for controller-driven updates
+        self.card_id = card_id
+        self.dashboard = dashboard
+        if dashboard is not None and card_id is not None:
+            if not hasattr(dashboard, "ui"):
+                dashboard.ui = {"cards": {}, "widgets": {}, "figures": {}, "tables": {}, "labels": {}}
+            dashboard.ui.setdefault("cards", {})[card_id] = self
+
+    # ------------------------------------------------------------------
+    # Public
+    # ------------------------------------------------------------------
+    def render(self):
+        """
+        Returns a persistent widget instance.
+        Safe to call multiple times.
+        """
+        self._content_box.children = [self._render_chart()]
+        return self._root
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+    def _apply_layout_to_plotly(self, fig):
+        """
+        Apply height and title handling to plotly Figures/FigureWidgets.
+        """
+        if hasattr(fig, "update_layout"):
+            fig.update_layout(
+                height=CHART_HEIGHTS.get(self.height, 360),
+                title=None if not self.show_plotly_title else fig.layout.title,
+            )
+
+    def _render_chart(self):
+        items = []
+
+        if self.title:
+            items.append(
+                widgets.HTML(
+                    f"""
+                    <div style="
+                        font-size:{TYPE['chart_title']};
+                        font-weight:600;
+                        margin-bottom:{SPACING['xs']};
+                    ">
+                        {self.title}
+                    </div>
+                    """
+                )
+            )
+
+        # If it has a .render() method (your custom widgets), use that
+        if hasattr(self.figure, "render") and callable(self.figure.render):
+            body = self.figure.render()
+            items.append(body)
+            return widgets.VBox(items)
+
+        # Plotly handling: coerce Figure -> FigureWidget
+        body = _to_figure_widget(self.figure)
+        self._apply_layout_to_plotly(body if _is_plotly_figure(body) else self.figure)
+
+        items.append(body)
+        return widgets.VBox(items)
+
+    # ------------------------------------------------------------------
+    # Update helpers (controller uses these)
+    # ------------------------------------------------------------------
+    def replace_content(self, widget: widgets.Widget):
+        self._content_box.children = [widget]
+
+    def replace_figure(self, fig):
+        """
+        Accept plotly Figure OR FigureWidget OR any widget-like display.
+        """
+        self.figure = fig
+        self.replace_content(self._render_chart())
+
+    def replace_widget(self, widget):
+        self._content_box.children = (widget,)
+

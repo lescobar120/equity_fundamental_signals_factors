@@ -1,0 +1,419 @@
+
+import pandas as pd
+import numpy as np
+from typing import Dict, List, Tuple, Optional
+
+
+# ============================================================================
+# SIGNAL CALCULATION LAYER
+# ============================================================================
+
+class SignalEngine:
+    """Factor calculation and transformation"""
+    
+    @staticmethod
+    def zscore_by_sector(df: pd.DataFrame, col: str, sector_col: str = 'sector') -> pd.Series:
+        """Sector-neutral z-score"""
+        def zscore_group(group):
+            mean = group.mean()
+            std = group.std()
+            if std == 0 or pd.isna(std):
+                return pd.Series(0, index=group.index)
+            return (group - mean) / std
+        
+        return df.groupby(sector_col)[col].transform(zscore_group)
+    
+    @staticmethod
+    def calculate_momentum(price_data: pd.DataFrame, tickers: List[str]) -> pd.DataFrame:
+        """
+        Calculate momentum factors from price data
+        Enhanced to handle real BQL data with date gaps
+        """
+        momentum_results = []
+
+        # Debug first 3 tickers
+        # debug_tickers = tickers[:3]
+        
+        for ticker in tickers:
+            ticker_prices = price_data[price_data['ticker'] == ticker].sort_values('date')
+            
+            if len(ticker_prices) < 63:  # Need at least 3 months of data
+                # Not enough data
+                momentum_results.append({
+                    'ticker': ticker,
+                    'momentum_12_1': 0.0,
+                    'momentum_6_1': 0.0,
+                    'momentum_3_1': 0.0
+                })
+                continue
+            
+            prices = ticker_prices['close'].values
+            n = len(prices)
+            
+            # Calculate indices CORRECTLY
+            # We want: price[t-21] / price[t-252] - 1
+            # Where t is the most recent day (index n-1)
+            
+            # Most recent price (skip last 21 days for 1-month lag)
+            if n >= 21:
+                current_idx = n - 21  # ~1 month ago
+            else:
+                current_idx = n - 1  # Use most recent if not enough data
+            
+            # 12-1 month momentum: (Price 1mo ago) / (Price 12mo ago) - 1
+            if n >= 252:
+                month_12_idx = n - 252
+                mom_12_1 = (prices[current_idx] / prices[month_12_idx]) - 1.0
+            else:
+                mom_12_1 = 0.0
+            
+            # 6-1 month momentum: (Price 1mo ago) / (Price 6mo ago) - 1
+            if n >= 126:
+                month_6_idx = n - 126
+                mom_6_1 = (prices[current_idx] / prices[month_6_idx]) - 1.0
+            else:
+                mom_6_1 = 0.0
+            
+            # 3-1 month momentum: (Price 1mo ago) / (Price 3mo ago) - 1
+            if n >= 63:
+                month_3_idx = n - 63
+                mom_3_1 = (prices[current_idx] / prices[month_3_idx]) - 1.0
+            else:
+                mom_3_1 = 0.0
+            
+            # Debug print for first 3 stocks
+            # if ticker in debug_tickers:
+            #     print(f"\n{ticker}:")
+            #     print(f"  Data points: {n}")
+            #     print(f"  Price range: ${prices.min():.2f} - ${prices.max():.2f}")
+            #     print(f"  Current idx: {current_idx}, Price: ${prices[current_idx]:.2f}")
+            #     if n >= 252:
+            #         print(f"  12mo idx: {month_12_idx}, Price: ${prices[month_12_idx]:.2f}, Return: {mom_12_1:.2%}")
+            #     if n >= 126:
+            #         print(f"  6mo idx: {month_6_idx}, Price: ${prices[month_6_idx]:.2f}, Return: {mom_6_1:.2%}")
+            #     if n >= 63:
+            #         print(f"  3mo idx: {month_3_idx}, Price: ${prices[month_3_idx]:.2f}, Return: {mom_3_1:.2%}")
+            
+            momentum_results.append({
+                'ticker': ticker,
+                'momentum_12_1': mom_12_1,
+                'momentum_6_1': mom_6_1,
+                'momentum_3_1': mom_3_1
+            })
+        
+        df = pd.DataFrame(momentum_results)
+        print(f"\nMomentum Summary:")
+        print(f"  Stocks with data: {len(df)}")
+        print(f"  Non-zero 12mo: {(df['momentum_12_1'] != 0).sum()}")
+        print(f"  Non-zero 6mo: {(df['momentum_6_1'] != 0).sum()}")
+        print(f"  Non-zero 3mo: {(df['momentum_3_1'] != 0).sum()}")
+        print(f"  12mo range: [{df['momentum_12_1'].min():.2%}, {df['momentum_12_1'].max():.2%}]")
+        
+        return df
+    
+    @staticmethod
+    def calculate_value_factors(fundamentals: pd.DataFrame, sector_col: str = 'sector') -> pd.DataFrame:
+        """
+        Calculate value composite from raw fundamentals
+        Returns: DataFrame with individual z-scores AND composite
+        """
+        df = fundamentals.copy()
+    
+        # Ensure numeric + remove inf
+        for c in ["ev_ebitda", "pe_ratio", "fcf_yield"]:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        df = df.replace([np.inf, -np.inf], np.nan)
+    
+        # Avoid divide-by-zero
+        df.loc[df["ev_ebitda"] == 0, "ev_ebitda"] = np.nan
+        df.loc[df["pe_ratio"] == 0, "pe_ratio"] = np.nan
+    
+        df["value_ev_ebitda_raw"] = 1 / df["ev_ebitda"]
+        df["value_pe_raw"] = 1 / df["pe_ratio"]
+        df["value_fcf_yield_raw"] = df["fcf_yield"]
+    
+        # Fill missing raw values sector-wise (median), fallback to 0
+        for raw in ["value_ev_ebitda_raw", "value_pe_raw", "value_fcf_yield_raw"]:
+            df[raw] = df.groupby(sector_col)[raw].transform(lambda s: s.fillna(s.median()))
+            df[raw] = df[raw].fillna(0)
+    
+        df["value_ev_ebitda"] = SignalEngine.zscore_by_sector(df, "value_ev_ebitda_raw", sector_col)
+        df["value_pe"] = SignalEngine.zscore_by_sector(df, "value_pe_raw", sector_col)
+        df["value_fcf_yield"] = SignalEngine.zscore_by_sector(df, "value_fcf_yield_raw", sector_col)
+    
+        df["value_composite"] = (
+            0.40 * df["value_ev_ebitda"] +
+            0.40 * df["value_fcf_yield"] +
+            0.20 * df["value_pe"]
+        ).fillna(0)
+    
+        return df[["ticker", "value_ev_ebitda", "value_fcf_yield", "value_pe", "value_composite"]]
+    
+    @staticmethod
+    def calculate_quality_factors(fundamentals: pd.DataFrame, sector_col: str = 'sector') -> pd.DataFrame:
+        """
+        Calculate quality composite from raw fundamentals
+        Robust to NaN / inf / zero values.
+        Returns: DataFrame with individual z-scores AND composite
+        """
+    
+        df = fundamentals.copy()
+    
+        # -------------------------------------------------------
+        # Force numeric + remove inf
+        # -------------------------------------------------------
+        numeric_cols = [
+            "roic",
+            "roic_stability",
+            "gross_margin",
+            "debt_to_equity",
+            "interest_coverage"
+        ]
+    
+        for col in numeric_cols:
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+    
+        df = df.replace([np.inf, -np.inf], np.nan)
+    
+        # -------------------------------------------------------
+        # Prepare raw quality factors
+        # -------------------------------------------------------
+    
+        df["quality_roic_raw"] = df["roic"]
+        df["quality_stability_raw"] = df["roic_stability"]
+        df["quality_margin_raw"] = df["gross_margin"]
+    
+        # Lower leverage is better
+        df["quality_leverage_raw"] = 1 / (1 + df["debt_to_equity"])
+    
+        df["quality_coverage_raw"] = df["interest_coverage"]
+    
+        raw_cols = [
+            "quality_roic_raw",
+            "quality_stability_raw",
+            "quality_margin_raw",
+            "quality_leverage_raw",
+            "quality_coverage_raw"
+        ]
+    
+        # -------------------------------------------------------
+        # Sector-median fill for missing raw values
+        # -------------------------------------------------------
+    
+        for col in raw_cols:
+            if col in df.columns:
+                df[col] = df.groupby(sector_col)[col].transform(
+                    lambda s: s.fillna(s.median())
+                )
+                df[col] = df[col].fillna(0)
+    
+        # -------------------------------------------------------
+        # Sector-neutral z-scores
+        # -------------------------------------------------------
+    
+        df["quality_roic"] = SignalEngine.zscore_by_sector(df, "quality_roic_raw", sector_col)
+        df["quality_stability"] = SignalEngine.zscore_by_sector(df, "quality_stability_raw", sector_col)
+        df["quality_margin"] = SignalEngine.zscore_by_sector(df, "quality_margin_raw", sector_col)
+        df["quality_leverage"] = SignalEngine.zscore_by_sector(df, "quality_leverage_raw", sector_col)
+        df["quality_coverage"] = SignalEngine.zscore_by_sector(df, "quality_coverage_raw", sector_col)
+    
+        # Replace any remaining NaNs in z-scores with 0
+        z_cols = [
+            "quality_roic",
+            "quality_stability",
+            "quality_margin",
+            "quality_leverage",
+            "quality_coverage"
+        ]
+    
+        for col in z_cols:
+            df[col] = df[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+    
+        # -------------------------------------------------------
+        # Composite
+        # -------------------------------------------------------
+    
+        df["quality_composite"] = (
+            0.30 * df["quality_roic"] +
+            0.20 * df["quality_stability"] +
+            0.20 * df["quality_margin"] +
+            0.15 * df["quality_leverage"] +
+            0.15 * df["quality_coverage"]
+        )
+    
+        df["quality_composite"] = df["quality_composite"].replace([np.inf, -np.inf], np.nan).fillna(0)
+    
+        return df[[
+            "ticker",
+            "quality_roic",
+            "quality_stability",
+            "quality_margin",
+            "quality_leverage",
+            "quality_coverage",
+            "quality_composite"
+        ]]
+
+    @staticmethod
+    def calculate_revision_snapshot(estimates: pd.DataFrame,
+                                    meta: pd.DataFrame) -> pd.DataFrame:
+    
+        df = estimates.copy()
+        df = df.merge(meta, on="ticker", how="left")
+    
+        def breadth(up_col, dn_col):
+            if up_col in df.columns and dn_col in df.columns and "eps_contributor_count" in df.columns:
+                return (df[up_col] - df[dn_col]) / df["eps_contributor_count"].replace(0, np.nan)
+            return 0
+    
+        df["eps_revision_7d"] = breadth("eps_contributor_net_up_1w", "eps_contributor_net_dn_1w")
+        df["eps_revision_30d"] = breadth("eps_contributor_net_up_1m", "eps_contributor_net_dn_1m")
+        df["eps_revision_60d"] = breadth("eps_contributor_net_up_2m", "eps_contributor_net_dn_2m")
+        df["eps_revision_90d"] = breadth("eps_contributor_net_up_3m", "eps_contributor_net_dn_3m")
+    
+        # Composite = weighted average of breadth windows
+        df["revision_raw_composite"] = (
+            0.10 * df["eps_revision_7d"] +
+            0.40 * df["eps_revision_30d"] +
+            0.30 * df["eps_revision_60d"] +
+            0.20 * df["eps_revision_90d"]
+        )
+    
+        df["revision_composite"] = SignalEngine.zscore_by_sector(
+            df,
+            "revision_raw_composite",
+            "sector"
+        )
+    
+        return df[[
+            "ticker",
+            "eps_revision_7d",
+            "eps_revision_30d",
+            "eps_revision_60d",
+            "eps_revision_90d",
+            "revision_composite"
+        ]]
+
+
+
+    @staticmethod
+    def calculate_revision_history(estimate_history: pd.DataFrame, universe: pd.DataFrame) -> pd.DataFrame:
+        """
+        Pure revision momentum
+        """
+    
+        df = estimate_history.copy()
+        df = df.merge(universe[["ticker", "sector"]], on="ticker", how="left")
+        df = df.sort_values(["ticker", "date"])
+    
+        # Rolling % changes
+        for window in [7, 30, 60, 90]:
+            df[f"revision_{window}d"] = (
+                df.groupby("ticker")["eps_consensus_1fq"]
+                .pct_change(window)
+            )
+    
+        # Sector-neutral z-score per date
+        def z_by_sector(x):
+            return (x - x.mean()) / x.std() if x.std() != 0 else 0
+    
+        composites = []
+    
+        for dt, g in df.groupby("date"):
+            gg = g.copy()
+    
+            for w in [7, 30, 60, 90]:
+                col = f"revision_{w}d"
+                if col in gg.columns:
+                    gg[f"z_revision_{w}d"] = (
+                        gg.groupby("sector")[col]
+                        .transform(z_by_sector)
+                    )
+    
+            parts = [f"z_revision_{w}d" for w in [7, 30, 60, 90] if f"z_revision_{w}d" in gg.columns]
+    
+            gg["revision_composite"] = gg[parts].mean(axis=1)
+    
+            composites.append(
+                gg[["ticker", "date", "revision_composite"]]
+            )
+    
+        return pd.concat(composites, ignore_index=True)
+
+
+
+    @staticmethod
+    def calculate_consensus_change_snapshot(estimate_history: pd.DataFrame,
+                                            windows_days: dict = None) -> pd.DataFrame:
+        """
+        Calculate snapshot consensus EPS percent changes over multiple windows.
+        estimate_history: DataFrame with columns ['ticker','date','eps_consensus_1fq'] (date dtype)
+        windows_days: dict name->days e.g. {'7d':7, '30d':30, '60d':60, '90d':90}
+        Returns DataFrame with ticker and columns:
+          consensus_eps_change_7d, consensus_eps_change_30d, ...
+        Percent values expressed as decimal (0.05 => 5%).
+        """
+        if windows_days is None:
+            windows_days = {'7d': 7, '30d': 30, '60d': 60, '90d': 90}
+    
+        df = estimate_history.copy()
+        df['date'] = pd.to_datetime(df['date'])
+        df = df.sort_values(['ticker', 'date'])
+    
+        results = []
+        # operate per ticker
+        for t, grp in df.groupby('ticker'):
+            grp = grp.set_index('date').sort_index()
+            # drop missing consensus
+            s = grp['eps_consensus_1fq'].dropna()
+            if s.empty:
+                row = {'ticker': t}
+                for name in windows_days.keys():
+                    row[f'consensus_eps_change_{name}'] = np.nan
+                results.append(row)
+                continue
+    
+            latest_dt = s.index.max()
+            latest_val = s.loc[latest_dt]
+    
+            row = {'ticker': t}
+            for name, days in windows_days.items():
+                # find the most recent observation at or before (latest_dt - days)
+                cutoff = latest_dt - pd.Timedelta(days=days)
+                past_idx = s.index[s.index <= cutoff]
+                if len(past_idx) == 0:
+                    # fallback: try nearest earlier point if exists
+                    past_idx = s.index[s.index < latest_dt]
+                if len(past_idx) == 0:
+                    row[f'consensus_eps_change_{name}'] = np.nan
+                else:
+                    past_dt = past_idx.max()
+                    past_val = s.loc[past_dt]
+                    # avoid divide by zero
+                    if pd.isna(past_val) or past_val == 0:
+                        row[f'consensus_eps_change_{name}'] = np.nan
+                    else:
+                        row[f'consensus_eps_change_{name}'] = (latest_val - past_val) / abs(past_val)
+            results.append(row)
+    
+        return pd.DataFrame(results)
+
+
+    
+    # @staticmethod
+    # def calculate_revision_signal(estimates: pd.DataFrame, internal: pd.DataFrame, sector_col: str = 'sector') -> pd.DataFrame:
+    #     """Calculate analyst revision signal"""
+        
+    #     df = estimates.merge(internal, on='ticker', how='left')
+        
+    #     # Internal vs consensus divergence
+    #     df['eps_divergence'] = (df['internal_eps'] - df['consensus_eps']) / df['consensus_eps']
+    #     df['target_divergence'] = (df['internal_target'] - df['consensus_target']) / df['consensus_target']
+        
+    #     # Weight by conviction
+    #     df['weighted_divergence'] = (
+    #         0.60 * df['eps_divergence'] +
+    #         0.40 * df['target_divergence']
+    #     ) * (df['conviction_score'] / 3)  # Scale by conviction
+        
+    #     return df[['ticker', 'weighted_divergence', 'conviction_score']]

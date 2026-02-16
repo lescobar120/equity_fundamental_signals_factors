@@ -1,0 +1,64 @@
+# ui/layout/section.py
+
+"""
+REUSABLE SECTION CONTAINER
+
+Purpose
+    Consistent section framing
+    Title + description + content
+"""
+
+import ipywidgets as widgets
+from ui.layout.stack import VStack
+
+from ui.theme.spacing import SPACING
+from ui.theme.colors import COLORS
+from ui.theme.typography import TYPE
+
+
+class Section:
+    def __init__(self, title, description=None, content=None, title_color=None):
+        self.title = title
+        self.description = description
+        self.content = content or []
+        self.title_color = title_color
+
+    def render(self):
+        color = self.title_color or COLORS["text_primary"]
+        
+        title_widget = widgets.HTML(
+            value=f"""
+            <h3 style="
+                font-size:{TYPE['section_title']};
+                margin-bottom:4px;
+                color:{color};
+            ">
+                {self.title}
+            </h3>
+            """
+        )
+        
+        children = [
+            title_widget
+        ]
+        
+        if self.description:
+            description_widget = widgets.HTML(
+                f"<p style='font-size:{TYPE['section_description']}; "
+                f"margin-top:0; color:{COLORS['text_secondary']}'>"
+                f"{self.description}</p>"
+            )
+            children.append(
+                description_widget
+            )
+        
+        children.append(
+            VStack(self.content).render()
+        )
+        
+        return widgets.VBox(
+            children,
+            layout=widgets.Layout(
+                margin=f"0 0 {SPACING['section_gap']} 0"
+            ),
+        )

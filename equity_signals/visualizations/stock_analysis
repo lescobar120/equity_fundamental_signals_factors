@@ -1,0 +1,334 @@
+# visualizations/stock_analysis.py
+import pandas as pd
+import plotly.graph_objects as go
+from ipywidgets import VBox, HBox, HTML, Button, Dropdown, IntRangeSlider, SelectMultiple, FloatSlider, Tab, Accordion, Text
+
+from ui.components import (
+    Colors,  # CONSISTENT COLOR SYSTEM
+    ProDesign  # DESIGN COMPONENTS
+)
+
+from visualizations.fundamental_cards import (
+    build_earnings_card,
+    build_revision_summary_card,
+    build_analyst_coverage_card,
+    build_valuation_card
+)
+
+
+def _annotate_select(message: str, title: str, height: int = 350) -> go.Figure:
+    fig = go.Figure()
+    fig.add_annotation(
+        text=message,
+        xref="paper",
+        yref="paper",
+        x=0.5,
+        y=0.5,
+        showarrow=False,
+        font=dict(size=14, color=Colors.TEXT_SECONDARY),
+    )
+    fig.update_layout(**ProDesign.plotly_layout(title, "", height))
+    return fig
+
+
+# ---------------------------
+# New: Composite factor history
+# ---------------------------
+from analytics.history import generate_composite_factor_history
+
+def create_factor_history_chart(history_df: pd.DataFrame, ticker: str, selected_factors: list) -> go.Figure:
+
+    title = f"{ticker} - History"
+
+    if history_df is None or history_df.empty:
+        return _annotate_select("No history available", title, 400)
+
+    if not ticker:
+        return _annotate_select("Select a stock", title, 400)
+
+    if not selected_factors:
+        return _annotate_select("Select one or more composite factors", title, 400)
+
+    df = history_df[history_df["ticker"] == ticker]
+
+    if df.empty:
+        return _annotate_select("No history available", title, 400)
+
+    df = df.sort_values("date").set_index("date")
+
+    valid_factors = [f for f in selected_factors if f in df.columns]
+
+    if not valid_factors:
+        return _annotate_select("No valid factors selected", title, 400)
+
+    fig = go.Figure()
+
+    colors = {
+        'triage_score': Colors.HIGHLIGHT,
+        'value_composite': '#8b5cf6',
+        'quality_composite': Colors.INFO,
+        'momentum_composite': Colors.POSITIVE,
+        'weighted_divergence': Colors.WARNING
+    }
+
+    for factor in valid_factors:
+        fig.add_trace(
+            go.Scatter(
+                x=df.index,
+                y=df[factor],
+                mode='lines',
+                line=dict(color=colors.get(factor, Colors.NEUTRAL), width=2),
+                name=factor.replace('_', ' ').title()
+            )
+        )
+
+    fig.add_hline(y=0, line_dash="dot", line_color=Colors.BORDER_LIGHT, opacity=0.5)
+
+    fig.update_layout(**ProDesign.plotly_layout(title, "", 400))
+
+    return fig
+
+
+
+
+# ---------------------------
+# New: Raw factor history chart
+# ---------------------------
+from analytics.history import generate_raw_factor_history
+
+
+def create_raw_factor_history_chart(history_df: pd.DataFrame, ticker: str, selected_raw_factors: list) -> go.Figure:
+
+    title = f"{ticker} - Raw Evolution"
+
+    if history_df is None or history_df.empty:
+        return _annotate_select("No history available", title, 450)
+
+    if not ticker:
+        return _annotate_select("Select a stock", title, 450)
+
+    if not selected_raw_factors:
+        return _annotate_select("Select one or more raw factors", title, 450)
+
+    df = history_df[history_df["ticker"] == ticker]
+
+    if df.empty:
+        return _annotate_select("No history available", title, 450)
+
+    df = df.sort_values("date").set_index("date")
+
+    valid_factors = [f for f in selected_raw_factors if f in df.columns]
+
+    if not valid_factors:
+        return _annotate_select("No valid factors selected", title, 450)
+
+    fig = go.Figure()
+
+    colors_raw = {
+        'value_ev_ebitda': '#8b5cf6',
+        'value_fcf_yield': '#a78bfa',
+        'value_pe': '#c4b5fd',
+        'quality_roic': Colors.INFO,
+        'quality_stability': '#22d3ee',
+        'quality_margin': '#67e8f9',
+        'quality_leverage': '#a5f3fc',
+        'quality_coverage': '#cffafe',
+        'momentum_12_1': Colors.POSITIVE,
+        'momentum_6_1': '#34d399',
+        'momentum_3_1': '#6ee7b7'
+    }
+
+    for factor in valid_factors:
+        fig.add_trace(
+            go.Scatter(
+                x=df.index,
+                y=df[factor],
+                mode='lines',
+                line=dict(color=colors_raw.get(factor, Colors.NEUTRAL), width=2),
+                name=factor.replace('_', ' ').title()
+            )
+        )
+
+    fig.add_hline(y=0, line_dash="dot", line_color=Colors.BORDER_LIGHT, opacity=0.5)
+
+    fig.update_layout(**ProDesign.plotly_layout(title, "", 450))
+
+    return fig
+
+
+
+# ---------------------------
+# Existing helpers (unchanged except import compatibility)
+# ---------------------------
+
+def create_estimate_revision_chart(df: pd.DataFrame, ticker: str) -> go.Figure:
+    """Chart estimate revisions over time"""
+    if not ticker or ticker not in df['ticker'].values:
+        fig = go.Figure()
+        fig.add_annotation(text="Select a stock", xref="paper", yref="paper",
+                         x=0.5, y=0.5, showarrow=False,
+                         font=dict(size=14, color=Colors.TEXT_SECONDARY))
+        fig.update_layout(**ProDesign.plotly_layout("Estimate Revision History", "", 350))
+        return fig
+
+    stock = df[df['ticker'] == ticker].iloc[0]
+    
+    periods = ['7 Days', '30 Days', '60 Days', '90 Days']
+    revisions = [
+        stock.get('consensus_eps_change_7d', 0),
+        stock.get('consensus_eps_change_30d', 0),
+        stock.get('consensus_eps_change_60d', 0),
+        stock.get('consensus_eps_change_90d', 0),
+    ]
+
+    colors = [Colors.get_performance_color(r) for r in revisions]
+
+    fig = go.Figure(data=[go.Bar(
+        x=periods, y=revisions, marker_color=colors,
+        text=[f"{r*100:.1f}%" for r in revisions], textposition='auto'
+    )])
+
+    fig.add_hline(y=0, line_dash="dot", line_color=Colors.BORDER_LIGHT)
+
+    fig.update_layout(**ProDesign.plotly_layout(
+        f"{ticker} - EPS Estimate Revisions",
+        "Analyst estimate changes over time",
+        350
+    ))
+    fig.update_layout(showlegend=False, yaxis_tickformat='.1%')
+
+    return fig
+
+
+def create_returns_comparison(df: pd.DataFrame, ticker: str) -> go.Figure:
+    if not ticker or ticker not in df['ticker'].values:
+        fig = go.Figure()
+        fig.add_annotation(text="Select a stock", xref="paper", yref="paper",
+                         x=0.5, y=0.5, showarrow=False,
+                         font=dict(size=14, color=Colors.TEXT_SECONDARY))
+        fig.update_layout(**ProDesign.plotly_layout("Returns Analysis", "", 400))
+        return fig
+
+    stock = df[df['ticker'] == ticker].iloc[0]
+    sector = stock.get('sector', None)
+    sector_stocks = df[df['sector'] == sector] if sector is not None and 'sector' in df.columns else df
+
+    periods = ['1 Month', '3 Month', 'YTD']
+
+    fig = go.Figure()
+
+    fig.add_trace(go.Bar(
+        name=ticker,
+        x=periods,
+        y=[stock.get('stock_return_1m', 0), stock.get('stock_return_3m', 0), stock.get('stock_return_ytd', 0)],
+        marker_color=Colors.HIGHLIGHT,
+        text=[f"{v*100:.1f}%" for v in [stock.get('stock_return_1m', 0), stock.get('stock_return_3m', 0), stock.get('stock_return_ytd', 0)]],
+        textposition='auto'
+    ))
+
+    fig.add_trace(go.Bar(
+        name='S&P 500',
+        x=periods,
+        y=[0.015, 0.04, 0.07],
+        marker_color=Colors.NEUTRAL,
+        text=["1.5%", "4.0%", "7.0%"],
+        textposition='auto'
+    ))
+
+    fig.add_trace(go.Bar(
+        name=f'{sector} Avg' if sector is not None else 'Universe Avg',
+        x=periods,
+        y=[sector_stocks['stock_return_1m'].mean() if 'stock_return_1m' in sector_stocks.columns else 0,
+           sector_stocks['stock_return_3m'].mean() if 'stock_return_3m' in sector_stocks.columns else 0,
+           sector_stocks['stock_return_ytd'].mean() if 'stock_return_ytd' in sector_stocks.columns else 0],
+        marker_color=Colors.WARNING,
+        text=[f"{v*100:.1f}%" for v in [
+            sector_stocks['stock_return_1m'].mean() if 'stock_return_1m' in sector_stocks.columns else 0,
+            sector_stocks['stock_return_3m'].mean() if 'stock_return_3m' in sector_stocks.columns else 0,
+            sector_stocks['stock_return_ytd'].mean() if 'stock_return_ytd' in sector_stocks.columns else 0]],
+        textposition='auto'
+    ))
+
+    fig.update_layout(**ProDesign.plotly_layout(f"{ticker} - Returns vs Benchmark", "", 400))
+    fig.update_layout(barmode='group', showlegend=True, yaxis_tickformat='.1%')
+
+    return fig
+
+
+def create_alpha_chart(df: pd.DataFrame, ticker: str) -> go.Figure:
+    if not ticker or ticker not in df['ticker'].values:
+        fig = go.Figure()
+        fig.add_annotation(text="Select a stock", xref="paper", yref="paper",
+                         x=0.5, y=0.5, showarrow=False,
+                         font=dict(size=14, color=Colors.TEXT_SECONDARY))
+        fig.update_layout(**ProDesign.plotly_layout("Alpha Analysis", "", 400))
+        return fig
+
+    stock = df[df['ticker'] == ticker].iloc[0]
+    periods = ['1 Month', '3 Month', 'YTD']
+
+    fig = go.Figure()
+
+    fig.add_trace(go.Bar(
+        name='Alpha vs S&P 500',
+        x=periods,
+        y=[stock.get('alpha_benchmark_1m', 0), stock.get('alpha_benchmark_3m', 0), stock.get('alpha_benchmark_ytd', 0)],
+        marker_color=Colors.POSITIVE,
+        text=[f"{v*100:.1f}%" for v in [stock.get('alpha_benchmark_1m', 0), stock.get('alpha_benchmark_3m', 0), stock.get('alpha_benchmark_ytd', 0)]],
+        textposition='auto'
+    ))
+
+    fig.add_trace(go.Bar(
+        name='Alpha vs Sector',
+        x=periods,
+        y=[stock.get('alpha_sector_1m', 0), stock.get('alpha_sector_3m', 0), stock.get('alpha_sector_ytd', 0)],
+        marker_color=Colors.WARNING,
+        text=[f"{v*100:.1f}%" for v in [stock.get('alpha_sector_1m', 0), stock.get('alpha_sector_3m', 0), stock.get('alpha_sector_ytd', 0)]],
+        textposition='auto'
+    ))
+
+    fig.add_hline(y=0, line_dash="dot", line_color=Colors.BORDER_LIGHT)
+
+    fig.update_layout(**ProDesign.plotly_layout(f"{ticker} - Alpha Generation", "", 400))
+    fig.update_layout(barmode='group', showlegend=True, yaxis_tickformat='.1%')
+
+    return fig
+
+
+def create_factor_waterfall(df: pd.DataFrame, ticker: str) -> go.Figure:
+    if not ticker or ticker not in df['ticker'].values:
+        fig = go.Figure()
+        fig.add_annotation(text="Select a stock", xref="paper", yref="paper",
+                         x=0.5, y=0.5, showarrow=False,
+                         font=dict(size=14, color=Colors.TEXT_SECONDARY))
+        fig.update_layout(**ProDesign.plotly_layout("Factor Attribution", "", 400))
+        return fig
+
+    stock = df[df['ticker'] == ticker].iloc[0]
+    weights = {'value': 0.25, 'quality': 0.25, 'momentum': 0.20, 'revision': 0.20}
+
+    contributions = {
+        'Value': stock.get('value_composite', 0) * weights['value'],
+        'Quality': stock.get('quality_composite', 0) * weights['quality'],
+        'Momentum': stock.get('momentum_composite', 0) * weights['momentum'],
+        'Revision': stock.get('weighted_divergence', 0) * weights['revision'],
+    }
+
+    labels = ['Base'] + list(contributions.keys()) + ['Total']
+    values = [0] + list(contributions.values()) + [sum(contributions.values())]
+
+    fig = go.Figure(go.Waterfall(
+        orientation="v", measure=["absolute"] + ["relative"] * len(contributions) + ["total"],
+        x=labels, textposition="outside", text=[f"{v:.2f}" for v in values], y=values,
+        connector={"line": {"color": Colors.BORDER_LIGHT}},
+        increasing={"marker": {"color": Colors.POSITIVE}},
+        decreasing={"marker": {"color": Colors.NEGATIVE}},
+        totals={"marker": {"color": Colors.HIGHLIGHT}}
+    ))
+
+    fig.update_layout(**ProDesign.plotly_layout(f"{ticker} - Attribution", "", 400))
+    return fig
+
+
+
+

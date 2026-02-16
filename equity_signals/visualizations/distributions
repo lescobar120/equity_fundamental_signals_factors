@@ -1,0 +1,39 @@
+
+import pandas as pd
+import plotly.graph_objects as go
+from ipywidgets import VBox, HBox, HTML, Button, Dropdown, IntRangeSlider, SelectMultiple, FloatSlider, Tab, Accordion, Text
+
+from ui.components import (
+    Colors, # CONSISTENT COLOR SYSTEM
+    ProDesign # DESIGN COMPONENTS
+)
+
+
+def create_decile_distribution(df: pd.DataFrame) -> go.Figure:
+    decile_counts = df['triage_decile'].value_counts().sort_index()
+    
+    colors = []
+    for d in decile_counts.index:
+        if d <= 2:
+            colors.append(Colors.POSITIVE)
+        elif d <= 4:
+            colors.append('#059669')
+        elif d <= 7:
+            colors.append(Colors.NEUTRAL)
+        elif d <= 9:
+            colors.append('#dc2626')
+        else:
+            colors.append(Colors.NEGATIVE)
+    
+    fig = go.Figure(data=[go.Bar(
+        x=decile_counts.index, y=decile_counts.values,
+        marker_color=colors, text=decile_counts.values,
+        textposition='auto', textfont=dict(size=11, weight=600)
+    )])
+    
+    layout = ProDesign.plotly_layout("Distribution", "1=Best, 10=Worst", 350)
+    layout.update(xaxis=dict(tickmode='linear', tick0=1, dtick=1, title='Decile'),
+                 yaxis=dict(title='Count'), showlegend=False)
+    fig.update_layout(**layout)
+    return fig
+

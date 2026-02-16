@@ -1,0 +1,67 @@
+# ui/theme/colors.py
+
+COLORS = {
+    # text
+    "text_primary": "#EAEAEA",
+    "text_secondary": "#AAAAAA",
+    "text_muted": "#9aa0a6",   # muted gray for secondary text
+
+    # borders / frames
+    "border_subtle": "#2A2A2A",
+
+    # background (future-proofing)
+    "bg_card": "transparent",
+
+    # status semantics
+    "positive": "#4CAF50",      # good outcomes
+    "negative": "#E57373",      # bad outcomes
+    "warning": "#FBC02D",       # elevated / caution
+    "neutral": "#90A4AE",
+
+    # aging severity (explicit)
+    # "aging_normal": "#90A4AE",
+    # "aging_elevated": "#FBC02D",
+    # "aging_severe": "#E57373",
+
+    # aging severity (core semantics)
+    "aging_normal":   "rgba(158, 202, 225, 0.6)",
+    "aging_elevated": "rgba(255, 193, 7, 0.7)",
+    "aging_severe":   "rgba(220, 53, 69, 0.7)",
+
+    # "aging_normal":   "rgba(21, 21, 21, 1.0)",
+    # "aging_elevated": "rgba(255, 193, 7, 0.16)",
+    # "aging_severe":   "rgba(220, 53, 69, 0.18)",
+
+    # text on dark backgrounds
+    "table_text": "#e6f2fb",
+
+    # aging severity (core semantics)
+    # "aging_normal":   "rgba(158, 202, 225, 0.15)", # rgba(21, 21, 21, 1.0)
+    # "aging_elevated": "rgba(255, 193, 7, 0.18)", # rgba(255, 193, 7, 0.16)
+    # "aging_severe":   "rgba(220, 53, 69, 0.18)", # rgba(220, 53, 69, 0.18)
+}
+
+
+# SEVERITY_COLORS = {
+#     "Normal":   "rgba(158, 202, 225, 0.6)", # "rgba(158, 202, 225, 0.85)",
+#     "Elevated": "rgba(255, 193, 7, 0.85)",
+#     "Severe":   "rgba(220, 53, 69, 0.85)",
+# }
+
+
+# COLORS = {
+#     "text_primary": "#EAEAEA",
+#     "text_secondary": "#AAAAAA",
+#     "border_subtle": "#2A2A2A",
+
+#     # semantic
+#     "positive": "#4CAF50",
+#     "negative": "#E57373",
+#     "neutral": "#90A4AE",
+
+#     # stage colors (eventually)
+#     "stage_new": "#4C78A8",
+#     "stage_active": "#59A14F",
+# }
+
+

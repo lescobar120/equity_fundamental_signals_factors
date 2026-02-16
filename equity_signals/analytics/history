@@ -1,0 +1,26 @@
+# analytics/history.py
+import pandas as pd
+
+def generate_composite_factor_history(composite_history: pd.DataFrame, ticker: str, factors: list):
+    if composite_history is None or composite_history.empty or not ticker:
+        return None
+    df = composite_history[composite_history["ticker"] == ticker].copy()
+    if df.empty:
+        return None
+    valid = [f for f in factors if f in df.columns]
+    if not valid:
+        return None
+    df = df.sort_values("date").set_index("date")
+    return df[valid]
+
+def generate_raw_factor_history(signal_history: pd.DataFrame, ticker: str, factors: list):
+    if signal_history is None or signal_history.empty or not ticker:
+        return None
+    df = signal_history[signal_history["ticker"] == ticker].copy()
+    if df.empty:
+        return None
+    valid = [f for f in factors if f in df.columns]
+    if not valid:
+        return None
+    df = df.sort_values("date").set_index("date")
+    return df[valid]

@@ -1,0 +1,368 @@
+# ui/controller/equity_dashboard_controller.py
+
+from __future__ import annotations
+
+import pandas as pd
+from ipywidgets import HTML
+from typing import Any
+
+from ui.components import ProDesign
+
+from visualizations.stock_analysis import (
+    create_factor_history_chart,   # <-- ensure this exists
+)
+
+from visualizations.stock_analysis import (
+    create_returns_comparison,
+    create_alpha_chart,
+    create_factor_waterfall,
+    create_estimate_revision_chart,
+)
+
+from visualizations.fundamental_cards import (
+    build_earnings_card,
+    build_revision_summary_card,
+    build_analyst_coverage_card,
+    build_valuation_card
+)
+
+from visualizations.peer_comparison import create_peer_comparison
+from visualizations.distributions import create_decile_distribution
+from visualizations.factor_timing import create_factor_timing_chart
+
+
+class EquityDashboardController:
+
+    def __init__(self, dashboard: Any):
+        self.d = dashboard
+        self.data_service = dashboard.data_service
+        self._mute = False
+
+        if not hasattr(self.d, "ui"):
+            self.d.ui = {"cards": {}}
+
+    # ---------------------------------------------------
+    # Wiring
+    # ---------------------------------------------------
+
+    def wire(self):
+
+        if hasattr(self.d, "stock_selector"):
+            self.d.stock_selector.observe(self.on_stock_select, "value")
+
+        if hasattr(self.d, "factor_select"):
+            self.d.factor_select.observe(self.on_factor_change, "value")
+
+        if hasattr(self.d, "raw_factor_select"):
+            self.d.raw_factor_select.observe(self.on_raw_factor_change, "value")
+
+        if hasattr(self.d, "comparison_select"):
+            self.d.comparison_select.observe(self.on_comparison_change, "value")
+
+        if hasattr(self.d, "recalc_btn"):
+            self.d.recalc_btn.on_click(self.on_recalculate_click)
+
+        print("Has recalc_btn:", hasattr(self.d, "recalc_btn"))
+
+    # ---------------------------------------------------
+    # Stock selection
+    # ---------------------------------------------------
+
+    def on_stock_select(self, change):
+        print("stock select fired:", change.get("new"))
+        if self._mute:
+            return
+
+        ticker = change.get("new")
+        self.d.selected_ticker = ticker
+
+        if not ticker:
+            return
+
+        # Update all stock-level charts
+        self._update_stock_charts()
+
+        stock = self.d.data[self.d.data['ticker'] == ticker].iloc[0]
+
+        self.d.replace_card_widget(
+            "stock.earnings",
+            build_earnings_card(stock)
+        )
+        
+        self.d.replace_card_widget(
+            "stock.revision_summary",
+            build_revision_summary_card(stock)
+        )
+        
+        self.d.replace_card_widget(
+            "stock.coverage",
+            build_analyst_coverage_card(stock)
+        )
+        
+        self.d.replace_card_widget(
+            "stock.valuation",
+            build_valuation_card(stock)
+        )
+
+        # ---------- RAW FACTORS ----------
+
+        stock = self.data_service.get_stock_row(ticker)
+
+        value_df, quality_df, momentum_df = self.data_service.get_all_raw_tables(ticker)
+        
+        self.d.replace_card_widget(
+            "raw.value",
+            HTML(ProDesign.ranking_table(value_df, sortable=False, clickable=False))
+        )
+        
+        self.d.replace_card_widget(
+            "raw.quality",
+            HTML(ProDesign.ranking_table(quality_df, sortable=False, clickable=False))
+        )
+        
+        self.d.replace_card_widget(
+            "raw.momentum",
+            HTML(ProDesign.ranking_table(momentum_df, sortable=False, clickable=False))
+        )
+
+
+
+
+    # ---------------------------------------------------
+    # Composite factor selection
+    # ---------------------------------------------------
+
+    def on_factor_change(self, change):
+
+        if self._mute:
+            return
+
+        self.d.selected_factors = list(change.get("new") or [])
+
+        ticker = self.d.selected_ticker
+        if not ticker:
+            return
+
+        # Update composite history
+        # fig = create_factor_history_chart(
+        #     self.d.data,
+        #     ticker,
+        #     self.d.selected_factors
+        # )
+
+        fig = create_factor_history_chart(
+            self.d.pipeline.composite_history,
+            ticker,
+            self.d.selected_factors
+        )
+        
+        self.replace_card_figure("stock.factor_history", fig)
+
+    # ---------------------------------------------------
+    # Raw factor selection
+    # ---------------------------------------------------
+
+    def on_raw_factor_change(self, change):
+
+        if self._mute:
+            return
+
+        self.d.selected_raw_factors = list(change.get("new") or [])
+
+        ticker = self.d.selected_ticker
+        if not ticker:
+            return
+
+        from visualizations.stock_analysis import create_raw_factor_history_chart
+
+        # fig = create_raw_factor_history_chart(
+        #     self.d.data,
+        #     ticker,
+        #     self.d.selected_raw_factors
+        # )
+
+        fig = create_raw_factor_history_chart(
+            self.d.pipeline.signal_history,
+            ticker,
+            self.d.selected_raw_factors
+        )
+
+        self.replace_card_figure("stock.raw_history", fig)
+
+    # ---------------------------------------------------
+    # Peer selection
+    # ---------------------------------------------------
+
+    def on_comparison_change(self, change):
+
+        if self._mute:
+            return
+
+        self.d.comparison_tickers = list(change.get("new") or [])[:5]
+
+        fig = create_peer_comparison(
+            self.d.data,
+            self.d.comparison_tickers
+        )
+
+        self.replace_card_figure("peer.comparison", fig)
+
+    # ---------------------------------------------------
+    # Recalculate
+    # ---------------------------------------------------
+
+    def on_recalculate_click(self, _btn):
+    
+        print("RECALCULATE CLICKED")
+
+        _btn.description = "Recalculating..."
+        _btn.button_style = "warning"
+        _btn.disabled = True
+    
+        # Update dashboard weights from sliders
+        self.d.weights["value"] = self.d.weight_value.value
+        self.d.weights["quality"] = self.d.weight_quality.value
+        self.d.weights["momentum"] = self.d.weight_momentum.value
+    
+        # Ensure revision weight balances to 1
+        total = (
+            self.d.weights["value"]
+            + self.d.weights["quality"]
+            + self.d.weights["momentum"]
+        )
+        self.d.weights["revision"] = max(0, 1 - total)
+    
+        print("New weights:", self.d.weights)
+    
+        # Re-run pipeline
+        self.d.recalculate_pipeline()
+    
+        # Update overview visuals
+        self._update_overview()
+
+        _btn.description = "Recalculate Scores"
+        _btn.button_style = "success"
+        _btn.disabled = False
+    
+        print("NEW IC:", self.d.signal_quality["ic"]["triage_score"])
+
+
+    # ---------------------------------------------------
+    # Export
+    # ---------------------------------------------------
+
+    def on_export(self, btn):
+
+        import io
+
+        top_stocks = self.d.data.nlargest(20, 'triage_score')
+
+        csv_buffer = io.StringIO()
+        top_stocks.to_csv(csv_buffer, index=False)
+
+        btn.description = 'Exported!'
+        btn.button_style = 'success'
+
+    # ---------------------------------------------------
+    # Internal update groups
+    # ---------------------------------------------------
+
+    def _update_stock_charts(self):
+
+        ticker = self.d.selected_ticker
+        print(ticker)
+
+        self.replace_card_figure(
+            "stock.returns",
+            create_returns_comparison(self.d.data, ticker)
+        )
+
+        self.replace_card_figure(
+            "stock.alpha",
+            create_alpha_chart(self.d.data, ticker)
+        )
+
+        self.replace_card_figure(
+            "stock.waterfall",
+            create_factor_waterfall(self.d.data, ticker)
+        )
+
+        self.replace_card_figure(
+            "stock.estimate_revisions",
+            create_estimate_revision_chart(self.d.data, ticker)
+        )
+
+        # Update composite history
+        from visualizations.stock_analysis import create_factor_history_chart
+
+        # fig = create_factor_history_chart(
+        #     self.d.data,
+        #     ticker,
+        #     self.d.selected_factors
+        # )
+        fig = create_factor_history_chart(
+            self.d.pipeline.composite_history,
+            ticker,
+            self.d.selected_factors
+        )
+
+        self.replace_card_figure("stock.factor_history", fig)
+
+        # Update raw history
+        from visualizations.stock_analysis import create_raw_factor_history_chart
+
+        # fig_raw = create_raw_factor_history_chart(
+        #     self.d.data,
+        #     ticker,
+        #     self.d.selected_raw_factors
+        # )
+
+        fig_raw = create_raw_factor_history_chart(
+            self.d.pipeline.signal_history,
+            ticker,
+            self.d.selected_raw_factors
+        )
+
+        self.replace_card_figure("stock.raw_history", fig_raw)
+
+    def _update_overview(self):
+
+        # Update header stats
+        new_stats = self.d.create_header_stats()
+        self.d.header.children = (
+            self.d.header.children[0],
+            new_stats
+        )
+        self.d.header_stats = new_stats
+
+        self.replace_card_figure(
+            "overview.deciles",
+            create_decile_distribution(self.d.data)
+        )
+
+        self.replace_card_figure(
+            "overview.factor_timing",
+            create_factor_timing_chart(self.d.signal_quality)
+        )
+
+    # ---------------------------------------------------
+    # Registry helpers
+    # ---------------------------------------------------
+
+
+    def replace_card_figure(self, card_id: str, fig):
+
+        card = self.d.ui.get("cards", {}).get(card_id)
+
+        if card is None:
+            return
+
+        card.replace_figure(fig)
+
+
+    def replace_card_widget(self, card_id: str, widget: Any) -> None:
+        card = self.d.ui.get("cards", {}).get(card_id)
+        if card is None:
+            return
+        card.replace_content(widget)
+

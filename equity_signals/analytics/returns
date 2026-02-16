@@ -1,0 +1,212 @@
+# analytics/returns.py
+
+import pandas as pd
+import numpy as np
+from typing import Dict, List, Optional
+
+
+SECTOR_INDEX_MAPPER = {
+    "S5INFT Index": "Information Technology",
+    "S5FINL Index": "Financials",
+    "S5TELS Index": "Communication Services",
+    "S5COND Index": "Consumer Discretionary",
+    "S5HLTH Index": "Health Care",
+    "S5INDU Index": "Industrials",
+    "S5CONS Index": "Consumer Staples",
+    "S5ENRS Index": "Energy",
+    "S5UTIL Index": "Utilities",
+    "S5MATR Index": "Materials",
+    "S5RLST Index": "Real Estate",
+}
+
+
+def _compute_window_returns_from_prices(
+    df_px: pd.DataFrame,
+    id_col: str,
+    date_col: str,
+    price_col: str,
+    windows: Dict[str, int],
+) -> pd.DataFrame:
+    """
+    Compute trailing returns using trading observations (row counts),
+    robust to NaNs from weekends/holidays.
+
+    windows: e.g. {"1m": 21, "3m": 63}
+    Returns columns: ret_1m, ret_3m, ret_ytd (special logic)
+    """
+
+    out = []
+
+    px = df_px[[id_col, date_col, price_col]].copy()
+    px[date_col] = pd.to_datetime(px[date_col], errors="coerce")
+    px[price_col] = pd.to_numeric(px[price_col], errors="coerce")
+    px = px.dropna(subset=[id_col, date_col])
+    px = px.sort_values([id_col, date_col])
+
+    # Drop NaN prices (weekends/holidays)
+    px = px.dropna(subset=[price_col])
+
+    if px.empty:
+        return pd.DataFrame(columns=[id_col, "ret_1m", "ret_3m", "ret_ytd"])
+
+    # Compute YTD start price per id (first trading day of current year for that id)
+    # Use the year of the most recent trading date for that id.
+    for _id, g in px.groupby(id_col, sort=False):
+        g = g.sort_values(date_col)
+        if g.empty:
+            continue
+
+        last_dt = g[date_col].iloc[-1]
+        y = last_dt.year
+
+        # YTD start: first trading obs in that year
+        g_y = g[g[date_col].dt.year == y]
+        if g_y.empty:
+            # no obs this year -> ytd NaN
+            ytd = np.nan
+        else:
+            p0 = g_y[price_col].iloc[0]
+            p1 = g[price_col].iloc[-1]
+            ytd = (p1 / p0) - 1 if (p0 and np.isfinite(p0)) else np.nan
+
+        row = {_id: _id}
+        row = {id_col: _id}
+
+        # Trailing windows by trading rows
+        for k, n in windows.items():
+            if len(g) <= n:
+                row[f"ret_{k}"] = np.nan
+            else:
+                p_end = g[price_col].iloc[-1]
+                p_start = g[price_col].iloc[-(n + 1)]
+                row[f"ret_{k}"] = (p_end / p_start) - 1 if (p_start and np.isfinite(p_start)) else np.nan
+
+        row["ret_ytd"] = ytd
+        out.append(row)
+
+    return pd.DataFrame(out)
+
+
+def _get_index_prices(bq_service, indices: List[str], lookback_years: int = 3) -> pd.DataFrame:
+    """
+    Pull index price history (includes weekends/holidays as NaN). We'll drop NaNs later.
+    """
+    import bql
+
+    _range = bq_service.func.range(f"-{lookback_years}y", "0d")
+    market_data = {"price": bq_service.data.px_last(dates=_range).dropna()}
+    req = bql.Request(indices, market_data)
+    res = bq_service.execute(req)
+
+    frames = []
+    for r in res:
+        d = r.df().reset_index()
+        # Expect columns like: ID, DATE, CURRENCY, price
+        if "ID" in d.columns:
+            d = d.rename(columns={"ID": "ticker"})
+        if "DATE" in d.columns:
+            d = d.rename(columns={"DATE": "date"})
+        frames.append(d)
+
+    if not frames:
+        raise RuntimeError("No index price frames returned from BQL.")
+
+    px = pd.concat(frames, axis=0, ignore_index=True)
+    return px
+
+
+def calculate_returns_and_alpha(
+    df: pd.DataFrame,
+    price_data: pd.DataFrame,
+    bq_service,
+    sector_index_mapper: Dict[str, str] = SECTOR_INDEX_MAPPER,
+) -> pd.DataFrame:
+    """
+    Adds:
+      stock_return_1m, stock_return_3m, stock_return_ytd
+      alpha_benchmark_1m, alpha_benchmark_3m, alpha_benchmark_ytd
+      alpha_sector_1m, alpha_sector_3m, alpha_sector_ytd
+
+    Requirements:
+      df must have: ticker, sector
+      price_data must have: ticker, date, close
+      bq_service must be a live bql.Service()
+    """
+    required_df = {"ticker", "sector"}
+    missing_df = required_df - set(df.columns)
+    if missing_df:
+        raise ValueError(f"calculate_returns_and_alpha: df missing columns: {sorted(missing_df)}")
+
+    required_px = {"ticker", "date", "close"}
+    missing_px = required_px - set(price_data.columns)
+    if missing_px:
+        raise ValueError(f"calculate_returns_and_alpha: price_data missing columns: {sorted(missing_px)}")
+
+    df = df.copy()
+
+    # --- stock returns from equity price_data (already trading series)
+    stock_rets = _compute_window_returns_from_prices(
+        df_px=price_data,
+        id_col="ticker",
+        date_col="date",
+        price_col="close",
+        windows={"1m": 21, "3m": 63},
+    ).rename(columns={
+        "ret_1m": "stock_return_1m",
+        "ret_3m": "stock_return_3m",
+        "ret_ytd": "stock_return_ytd",
+    })
+
+    df = df.merge(stock_rets, on="ticker", how="left")
+
+    # --- index returns (SPX + sector indices) from BQL
+    indices = ["SPX Index"] + sorted(list(sector_index_mapper.keys()))
+    idx_px = _get_index_prices(bq_service, indices, lookback_years=3)
+
+    idx_rets = _compute_window_returns_from_prices(
+        df_px=idx_px,
+        id_col="ticker",
+        date_col="date",
+        price_col="price",
+        windows={"1m": 21, "3m": 63},
+    )
+
+    # Debug visibility if needed
+    # print("\n--- INDEX RETURNS DEBUG ---")
+    # print(idx_rets.head())
+    # print("SPX rows:")
+    # print(idx_rets[idx_rets["ticker"] == "SPX Index"])
+    # print("--- END DEBUG ---\n")
+
+    # Benchmark returns
+    spx = idx_rets[idx_rets["ticker"] == "SPX Index"].copy()
+    if spx.empty:
+        raise RuntimeError("SPX Index returns not found in BQL output.")
+    spx_row = spx.iloc[0]
+    spx_1m, spx_3m, spx_ytd = spx_row["ret_1m"], spx_row["ret_3m"], spx_row["ret_ytd"]
+
+    df["alpha_benchmark_1m"] = df["stock_return_1m"] - spx_1m
+    df["alpha_benchmark_3m"] = df["stock_return_3m"] - spx_3m
+    df["alpha_benchmark_ytd"] = df["stock_return_ytd"] - spx_ytd
+
+    # Sector index returns mapped to sector names
+    sector_idx = idx_rets[idx_rets["ticker"].isin(sector_index_mapper.keys())].copy()
+    sector_idx["sector"] = sector_idx["ticker"].map(sector_index_mapper)
+
+    # Normalize sector names if your universe uses slightly different labels
+    # (Your universe uses "Health Care" so we match exactly.)
+    sector_idx = sector_idx.dropna(subset=["sector"])
+
+    sector_ret_map_1m = sector_idx.set_index("sector")["ret_1m"].to_dict()
+    sector_ret_map_3m = sector_idx.set_index("sector")["ret_3m"].to_dict()
+    sector_ret_map_ytd = sector_idx.set_index("sector")["ret_ytd"].to_dict()
+
+    df["sector_benchmark_1m"] = df["sector"].map(sector_ret_map_1m)
+    df["sector_benchmark_3m"] = df["sector"].map(sector_ret_map_3m)
+    df["sector_benchmark_ytd"] = df["sector"].map(sector_ret_map_ytd)
+
+    df["alpha_sector_1m"] = df["stock_return_1m"] - df["sector_benchmark_1m"]
+    df["alpha_sector_3m"] = df["stock_return_3m"] - df["sector_benchmark_3m"]
+    df["alpha_sector_ytd"] = df["stock_return_ytd"] - df["sector_benchmark_ytd"]
+
+    return df

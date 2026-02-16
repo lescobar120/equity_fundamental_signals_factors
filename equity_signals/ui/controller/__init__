@@ -1,0 +1,2 @@
+# ui/controller/__init__.py
+from .equity_dashboard_controller import EquityDashboardController

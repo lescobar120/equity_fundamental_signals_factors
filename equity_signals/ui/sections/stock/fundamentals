@@ -1,0 +1,55 @@
+import plotly.graph_objects as go
+from ipywidgets import HTML
+
+from ui.layout.section import Section
+from ui.layout.stack import HStack
+from ui.layout.chart_card import ChartCard
+
+from visualizations.fundamental_cards import (
+    build_earnings_card,
+    build_revision_summary_card,
+    build_analyst_coverage_card,
+    build_valuation_card
+)
+
+from visualizations.stock_analysis import create_estimate_revision_chart
+
+def create_fundamentals_section(dashboard):
+
+    ticker = dashboard.selected_ticker
+
+    if ticker:
+        stock = dashboard.data[dashboard.data['ticker'] == ticker].iloc[0]
+        earnings = build_earnings_card(stock)
+        revision = build_revision_summary_card(stock)
+        coverage = build_analyst_coverage_card(stock)
+        valuation = build_valuation_card(stock)
+        fig = create_estimate_revision_chart(dashboard.data, ticker)
+    else:
+        earnings = HTML("Select a stock")
+        revision = HTML("")
+        coverage = HTML("")
+        valuation = HTML("")
+        fig = go.Figure()
+
+    return Section(
+        title="Estimates & Fundamentals",
+        description="Earnings timing, sentiment trends, coverage and valuation context.",
+        content=[
+            HStack([
+                ChartCard(earnings, dashboard=dashboard, card_id="stock.earnings"),
+                ChartCard(revision, dashboard=dashboard, card_id="stock.revision_summary"),
+                ChartCard(coverage, dashboard=dashboard, card_id="stock.coverage"),
+                ChartCard(valuation, dashboard=dashboard, card_id="stock.valuation")
+            ], widths=["20%", "40%", "20%", "20%"]),
+            ChartCard(
+                go.FigureWidget(fig),
+                show_plotly_title=True,
+                dashboard=dashboard,
+                card_id="stock.estimate_revisions"
+            )
+        ]
+    )
+
+
+

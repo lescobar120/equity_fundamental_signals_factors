@@ -1,0 +1,64 @@
+# ui/layout/stack.py
+
+from ui.theme.spacing import SPACING
+
+import ipywidgets as widgets
+
+class VStack:
+    def __init__(self, items, gap=16):
+        self.items = items
+        self.gap = gap or SPACING["stack_gap"]
+
+    def render(self):
+        return widgets.VBox(
+            self._render_items(),
+            layout=widgets.Layout(gap=f"{self.gap}px")
+        )
+
+    def _render_items(self):
+        # Stack content automatically
+        return [
+            item.render() if hasattr(item, "render") else item
+            for item in self.items
+        ]
+
+
+class HStack:
+    def __init__(
+        self,
+        items,
+        gap=16,
+        align="stretch",
+        widths=None,
+    ):
+        """
+        widths: optional list of CSS widths, e.g. ["50%", "50%"]
+        """
+        self.items = items
+        self.gap = gap
+        self.align = align
+        self.widths = widths
+
+    def render(self):
+        children = self._render_items()
+
+        # Apply widths if provided
+        if self.widths:
+            for child, width in zip(children, self.widths):
+                child.layout.width = width
+
+        return widgets.HBox(
+            children,
+            layout=widgets.Layout(
+                gap=f"{self.gap}px",
+                align_items=self.align,
+                width="100%",
+            ),
+        )
+
+    def _render_items(self):
+        # Stack content automatically
+        return [
+            item.render() if hasattr(item, "render") else item
+            for item in self.items
+        ]

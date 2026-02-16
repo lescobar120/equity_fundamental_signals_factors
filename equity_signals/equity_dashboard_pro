@@ -1,0 +1,144 @@
+"""
+Professional Equity Research Dashboard - Complete Enhanced Version
+
+All Features:
+- Signal Quality Metrics (IC, hit rate, decile spread)
+- Change Detection & Alerts (decile transitions, factor changes)  
+- Fundamental Deep Dive (earnings, estimate revisions WITH trends, peer valuation)
+- Factor Timing Indicators (which factors are working)
+- Peer Comparison Tab (RESTORED)
+- Working stock selection via button clicks (pure Python/HTML)
+- Clickable/sortable tables
+- Export to CSV
+- Color consistency
+- Tooltips throughout
+- NO side panel - accordion controls at top
+"""
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import ipywidgets as widgets
+from ipywidgets import VBox, HBox, HTML, Button, Dropdown, IntRangeSlider, SelectMultiple, FloatSlider, Tab, Accordion, Text
+from typing import Dict, List, Optional, Tuple
+from datetime import datetime, timedelta
+import warnings
+import io
+warnings.filterwarnings('ignore')
+
+from equity_research_system import EquityResearchPipeline
+
+# ============================================================================
+# DATA ENHANCEMENT (assign deciles, returns, fundamentals)
+# ============================================================================
+
+# from analytics.deciles import assign_deciles
+# from analytics.returns import calculate_returns_and_alpha
+# from analytics.fundamentals import add_fundamental_data
+# from analytics.signal_quality import calculate_signal_quality
+# from analytics.change_detection import detect_changes
+
+# # ============================================================================
+# # VISUALIZATION COMPONENTS
+# # ===========================================================================#
+
+# from visualizations.signal_quality import create_signal_quality_panel
+# from visualizations.factor_timing import create_factor_timing_chart
+# from visualizations.change_detection import create_change_detection_table
+# from visualizations.stock_analysis import (
+#     create_fundamental_deep_dive,
+#     create_estimate_revision_chart,
+#     create_returns_comparison,
+#     create_alpha_chart,
+#     create_factor_waterfall
+# )
+# from visualizations.peer_comparison import create_peer_comparison
+# from visualizations.distributions import create_decile_distribution
+# from visualizations.sector import create_sector_heatmap
+
+
+
+# # ============================================================================
+# # CONSISTENT COLOR SYSTEM
+# # ============================================================================
+
+# # ============================================================================
+# # DESIGN COMPONENTS
+# # ============================================================================
+
+# from ui.components import (
+#     Colors, # CONSISTENT COLOR SYSTEM
+#     ProDesign # DESIGN COMPONENTS
+# )
+
+
+# from ui.controls import create_controls_accordion
+
+# from ui.tabs import (
+#     create_overview_tab,
+#     create_change_detection_tab,
+#     create_stock_tab,
+#     create_raw_factors_tab,
+#     create_peer_comparison_tab
+# )
+
+# ============================================================================
+# MAIN DASHBOARD CLASS
+# ============================================================================
+from ui.dashboard import ProfessionalDashboard
+
+
+
+# ============================================================================
+# LAUNCH
+# ============================================================================
+from ui.controller import EquityDashboardController
+
+
+
+
+def launch_dashboard():
+    print("Loading Equity Research Dashboard...")
+    print("=" * 70)
+    print("\nFeatures:")
+    print("  - Signal Quality Metrics (IC, hit rates, decile spread)")
+    print("  - Change Detection (upgrades, downgrades, new entrants)")
+    print("  - Fundamental Deep Dive (earnings, estimate trends, peer valuation)")
+    print("  - Factor Timing (which factors working)")
+    print("  - Working Stock Selection (button clicks)")
+    print("  - Peer Comparison Tab")
+    print("  - Export to CSV")
+    print("\n" + "=" * 70)
+    
+    pipeline = EquityResearchPipeline()
+    pipeline.run_full_pipeline()
+
+    dashboard = ProfessionalDashboard(pipeline)
+
+    # Attach controller BEFORE build
+    dashboard.controller = EquityDashboardController(dashboard)
+
+    dashboard_widget = dashboard.build()
+
+    # Wire after widgets exist
+    dashboard.controller.wire()
+    
+    print("\nDashboard Ready")
+    print("=" * 70)
+    print("\nDecile System: 1 = Best, 10 = Worst")
+    print("Controls: Accordion at top")
+    print("\nDemo Story: Factor Rotation")
+    print("  1. Overview > Factor Timing shows IC")
+    print("  2. Adjust weights in controls")
+    print("  3. Recalculate > Watch IC change")
+    print("  4. Change Detection > See movers")
+    print("\n")
+    
+    return dashboard, dashboard_widget
+
+
+if __name__ == "__main__":
+    dashboard = launch_dashboard()
+    display(dashboard)
+
