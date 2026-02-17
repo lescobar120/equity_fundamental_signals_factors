@@ -1,5 +1,5 @@
 import pandas as pd
-
+import numpy as np
 
 class StockDataService:
     """
@@ -82,13 +82,60 @@ class StockDataService:
         df["Percentage"] = df["Raw Value"].apply(lambda x: f"{x:.2%}")
         return df
 
-    # ----------------------------------------------------
-    # Composite Access
-    # ----------------------------------------------------
+    # def get_revision_table(self, ticker: str) -> pd.DataFrame:
+    #     stock = self.get_stock_row(ticker)
+    #     if stock is None:
+    #         return pd.DataFrame()
+    
+    #     df = pd.DataFrame({
+    #         "Factor": ["7d Breadth", "30d Breadth", "60d Breadth", "90d Breadth"],
+    #         "Value": [
+    #             stock.get("eps_revision_7d", 0),
+    #             stock.get("eps_revision_30d", 0),
+    #             stock.get("eps_revision_60d", 0),
+    #             stock.get("eps_revision_90d", 0),
+    #         ],
+    #         "Weight": ["10%", "40%", "30%", "20%"]
+    #     }).round(4)
+    
+    #     df["Value"] = df["Value"].apply(lambda x: f"{x:.2%}")
+    #     return df
 
+    def get_revision_table(self, ticker: str) -> pd.DataFrame:
+        stock = self.get_stock_row(ticker)
+        if stock is None:
+            return pd.DataFrame()
+
+        rows = [
+            # Breadth section
+            ("Breadth 1W",   stock.get("breadth_1w",  np.nan), "10%"),
+            ("Breadth 1M",   stock.get("breadth_1m",  np.nan), "25%"),
+            ("Breadth 2M",   stock.get("breadth_2m",  np.nan), "15%"),
+            ("Breadth 3M",   stock.get("breadth_3m",  np.nan), "10%"),
+            # EPS changes
+            ("EPS Chg 7D",   stock.get("eps_change_7d",  np.nan), "5%"),
+            ("EPS Chg 1M",   stock.get("eps_change_1m",  np.nan), "10%"),
+            ("EPS Chg 2M",   stock.get("eps_change_2m",  np.nan), "10%"),
+            ("EPS Chg 3M",   stock.get("eps_change_3m",  np.nan), "10%"),
+            # Dispersion
+            ("Dispersion",   stock.get("eps_dispersion", np.nan), "5%"),
+        ]
+
+        df = pd.DataFrame(rows, columns=["Factor", "Value", "Weight"])
+
+        # Format values: breadth + dispersion as %, EPS changes as %
+        def fmt(val):
+            if pd.isna(val):
+                return "N/A"
+            return f"{val:.1%}"
+
+        df["Value"] = df["Value"].apply(fmt)
+        return df
+    
     def get_all_raw_tables(self, ticker: str):
         return (
             self.get_value_table(ticker),
             self.get_quality_table(ticker),
-            self.get_momentum_table(ticker)
+            self.get_momentum_table(ticker),
+            self.get_revision_table(ticker),
         )

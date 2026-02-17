@@ -6,6 +6,9 @@ import pandas as pd
 from ipywidgets import HTML
 from typing import Any
 
+import asyncio
+from visualizations.stock_analysis import create_factor_history_chart, animate_factor_history_async
+
 from ui.components import ProDesign
 
 from visualizations.stock_analysis import (
@@ -69,20 +72,24 @@ class EquityDashboardController:
     # ---------------------------------------------------
 
     def on_stock_select(self, change):
-        print("stock select fired:", change.get("new"))
+        """Handle stock selection with animation"""
+        
         if self._mute:
             return
-
-        ticker = change.get("new")
-        self.d.selected_ticker = ticker
-
-        if not ticker:
-            return
-
-        # Update all stock-level charts
-        self._update_stock_charts()
-
-        stock = self.d.data[self.d.data['ticker'] == ticker].iloc[0]
+        
+        if change['type'] == 'change' and change['name'] == 'value':
+            new_ticker = change['new']
+            
+            if not new_ticker:
+                self.d.selected_ticker = None
+                return
+            
+            self.d.selected_ticker = new_ticker
+            
+            # Update charts (including animated factor history)
+            self._update_stock_charts()
+        
+        stock = self.d.data[self.d.data['ticker'] == new_ticker].iloc[0]
 
         self.d.replace_card_widget(
             "stock.earnings",
@@ -106,9 +113,9 @@ class EquityDashboardController:
 
         # ---------- RAW FACTORS ----------
 
-        stock = self.data_service.get_stock_row(ticker)
+        stock = self.data_service.get_stock_row(new_ticker)
 
-        value_df, quality_df, momentum_df = self.data_service.get_all_raw_tables(ticker)
+        value_df, quality_df, momentum_df, revision_df  = self.data_service.get_all_raw_tables(new_ticker)
         
         self.d.replace_card_widget(
             "raw.value",
@@ -124,6 +131,11 @@ class EquityDashboardController:
             "raw.momentum",
             HTML(ProDesign.ranking_table(momentum_df, sortable=False, clickable=False))
         )
+        
+        self.d.replace_card_widget(
+            "raw.revision",
+            HTML(ProDesign.ranking_table(revision_df, sortable=False, clickable=False))
+        )
 
 
 
@@ -132,31 +144,57 @@ class EquityDashboardController:
     # Composite factor selection
     # ---------------------------------------------------
 
-    def on_factor_change(self, change):
+    # def on_factor_change(self, change):
 
+    #     if self._mute:
+    #         return
+
+    #     self.d.selected_factors = list(change.get("new") or [])
+
+    #     ticker = self.d.selected_ticker
+    #     if not ticker:
+    #         return
+
+    #     # Update composite history
+    #     # fig = create_factor_history_chart(
+    #     #     self.d.data,
+    #     #     ticker,
+    #     #     self.d.selected_factors
+    #     # )
+
+    #     fig = create_factor_history_chart(
+    #         self.d.pipeline.composite_history,
+    #         ticker,
+    #         self.d.selected_factors
+    #     )
+        
+    #     self.replace_card_figure("stock.factor_history", fig)
+
+    def on_factor_change(self, change):
+        """Handle factor selection change with animation"""
+        
         if self._mute:
             return
-
+        
         self.d.selected_factors = list(change.get("new") or [])
-
+        
         ticker = self.d.selected_ticker
         if not ticker:
             return
-
-        # Update composite history
-        # fig = create_factor_history_chart(
-        #     self.d.data,
-        #     ticker,
-        #     self.d.selected_factors
-        # )
-
-        fig = create_factor_history_chart(
+        
+        # Create new animated chart
+        fig_widget = create_factor_history_chart(
             self.d.pipeline.composite_history,
             ticker,
-            self.d.selected_factors
+            self.d.selected_factors,
+            self.d.weights
         )
         
-        self.replace_card_figure("stock.factor_history", fig)
+        # Replace the figure
+        self.replace_card_figure("stock.factor_history", fig_widget)
+        
+        # Start animation
+        asyncio.create_task(animate_factor_history_async(fig_widget))
 
     # ---------------------------------------------------
     # Raw factor selection
@@ -211,39 +249,82 @@ class EquityDashboardController:
     # Recalculate
     # ---------------------------------------------------
 
-    def on_recalculate_click(self, _btn):
+    # def on_recalculate_click(self, _btn):
     
+    #     print("RECALCULATE CLICKED")
+
+    #     _btn.description = "Recalculating..."
+    #     _btn.button_style = "warning"
+    #     _btn.disabled = True
+    
+    #     # Update dashboard weights from sliders
+    #     self.d.weights["value"] = self.d.weight_value.value
+    #     self.d.weights["quality"] = self.d.weight_quality.value
+    #     self.d.weights["momentum"] = self.d.weight_momentum.value
+    
+    #     # Ensure revision weight balances to 1
+    #     total = (
+    #         self.d.weights["value"]
+    #         + self.d.weights["quality"]
+    #         + self.d.weights["momentum"]
+    #     )
+    #     self.d.weights["revision"] = max(0, 1 - total)
+    
+    #     print("New weights:", self.d.weights)
+    
+    #     # Re-run pipeline
+    #     self.d.recalculate_pipeline()
+    
+    #     # Update overview visuals
+    #     self._update_overview()
+
+    #     _btn.description = "Recalculate Scores"
+    #     _btn.button_style = "success"
+    #     _btn.disabled = False
+    
+    #     print("NEW IC:", self.d.signal_quality["ic"]["triage_score"])
+
+    def on_recalculate_click(self, btn):
+        """Handle recalculate button click"""
+
         print("RECALCULATE CLICKED")
 
-        _btn.description = "Recalculating..."
-        _btn.button_style = "warning"
-        _btn.disabled = True
-    
-        # Update dashboard weights from sliders
-        self.d.weights["value"] = self.d.weight_value.value
-        self.d.weights["quality"] = self.d.weight_quality.value
-        self.d.weights["momentum"] = self.d.weight_momentum.value
-    
-        # Ensure revision weight balances to 1
-        total = (
-            self.d.weights["value"]
-            + self.d.weights["quality"]
-            + self.d.weights["momentum"]
-        )
-        self.d.weights["revision"] = max(0, 1 - total)
-    
-        print("New weights:", self.d.weights)
-    
-        # Re-run pipeline
+        btn.description = "Recalculating..."
+        btn.button_style = "warning"
+        btn.disabled = True
+        
+        # Get weights from sliders
+        self.d.weights = {
+            "value": self.d.weight_value.value,
+            "quality": self.d.weight_quality.value,
+            "momentum": self.d.weight_momentum.value,
+            "revision": self.d.weight_revision.value,
+        }
+        
+        # Validate weights sum to ~100%
+        total = sum(self.d.weights.values())
+        if abs(total - 1.0) > 0.01:
+            print(f"⚠️ Warning: Weights sum to {total:.2%}, not 100%")
+            # Still show warning but don't block recalculation
+            # User might want to see what happens with non-100% weights
+        
+        # Recalculate pipeline
         self.d.recalculate_pipeline()
-    
-        # Update overview visuals
+        
+        # Clear validation warning after successful recalc
+        self.d.weight_validation.value = ""
+        
+        # Update all displays
         self._update_overview()
+        
+        if self.d.selected_ticker:
+            self._update_stock_charts()
+        
+        # Update button to show success
+        btn.description = "Recalculate Scores"
+        btn.button_style = "success"
+        btn.disabled = False
 
-        _btn.description = "Recalculate Scores"
-        _btn.button_style = "success"
-        _btn.disabled = False
-    
         print("NEW IC:", self.d.signal_quality["ic"]["triage_score"])
 
 
@@ -270,8 +351,7 @@ class EquityDashboardController:
     def _update_stock_charts(self):
 
         ticker = self.d.selected_ticker
-        print(ticker)
-
+        
         self.replace_card_figure(
             "stock.returns",
             create_returns_comparison(self.d.data, ticker)
@@ -284,7 +364,7 @@ class EquityDashboardController:
 
         self.replace_card_figure(
             "stock.waterfall",
-            create_factor_waterfall(self.d.data, ticker)
+            create_factor_waterfall(self.d.data, ticker, self.d.weights)
         )
 
         self.replace_card_figure(
@@ -294,19 +374,25 @@ class EquityDashboardController:
 
         # Update composite history
         from visualizations.stock_analysis import create_factor_history_chart
-
+        
         # fig = create_factor_history_chart(
-        #     self.d.data,
+        #     self.d.pipeline.composite_history,
         #     ticker,
         #     self.d.selected_factors
         # )
-        fig = create_factor_history_chart(
+
+        fig_widget = create_factor_history_chart(
             self.d.pipeline.composite_history,
             ticker,
-            self.d.selected_factors
+            self.d.selected_factors,
+            self.d.weights
         )
 
-        self.replace_card_figure("stock.factor_history", fig)
+        # self.replace_card_figure("stock.factor_history", fig)
+        self.replace_card_figure("stock.factor_history", fig_widget)
+
+        # Start animation
+        asyncio.create_task(animate_factor_history_async(fig_widget))
 
         # Update raw history
         from visualizations.stock_analysis import create_raw_factor_history_chart

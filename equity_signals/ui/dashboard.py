@@ -28,7 +28,6 @@ from equity_research_system import EquityResearchPipeline
 # Analytics
 from analytics.deciles import assign_deciles
 from analytics.returns import calculate_returns_and_alpha
-# from analytics.fundamentals import add_fundamental_data
 from analytics.signal_quality import calculate_signal_quality
 from analytics.change_detection import detect_changes
 
@@ -138,48 +137,23 @@ class ProfessionalDashboard:
 
         #return VBox([HTML(value=title_html + stats_html)])
 
-
-    
-
-    # def create_header(self) -> VBox:
-
-    #     title_html = f"""
-    #     <div style='background: linear-gradient(135deg, {Colors.BG_DARK} 0%, {Colors.BG_CARD} 100%); 
-    #                 padding: 24px 32px; margin-bottom: 0; border-bottom: 1px solid {Colors.BORDER};'>
-    #         <div style='color: {Colors.TEXT_PRIMARY}; font-size: 20px; font-weight: 700; margin-bottom: 4px;'>
-    #             Equity Research Dashboard
-    #         </div>
-    #         <div style='color: {Colors.TEXT_MUTED}; font-size: 12px;'>
-    #             Quantitative + Fundamental Signal Analysis
-    #         </div>
-    #     </div>
-    #     """
-
-    #     current_ic = self.signal_quality['ic']['triage_score']
-
-    #     stats_html = f"""
-    #     <div style='display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; padding: 20px 32px;
-    #                 background: {Colors.BG_DARK}; border-bottom: 1px solid {Colors.BORDER};'>
-    #         {ProDesign.metric_card(str(len(self.data)), 'Total Stocks')}
-    #         {ProDesign.metric_card(str((self.data['triage_decile'] <= 2).sum()), 'Top Tier', Colors.POSITIVE)}
-    #         {ProDesign.metric_card(str((self.data['triage_decile'] >= 9).sum()), 'Bottom Tier', Colors.NEGATIVE)}
-    #         {ProDesign.metric_card(str(self.data['sector'].nunique()), 'Sectors')}
-    #         {ProDesign.metric_card(f"{current_ic:.3f}", 'Model IC',
-    #                                Colors.get_performance_color(current_ic, 0.10))}
-    #     </div>
-    #     """
-
-    #     return VBox([HTML(value=title_html + stats_html)])
-
     # ---------------------------------------------------
     # Recalculate (called by controller)
     # ---------------------------------------------------
 
     def recalculate_pipeline(self):
-
-        # raw = self.pipeline.run_full_pipeline(self.weights)
-
-        # DO NOT call full pipeline again
+        """
+        Recalculate triage scores with new weights
+        
+        Updates:
+        1. Current snapshot (self.data)
+        2. Historical time series (self.pipeline.composite_history)
+        3. Derived analytics (signal_quality, changes)
+        """
+        
+        # ================================================
+        # 1. Recalculate current snapshot
+        # ================================================
         
         df = self.data.copy()
         
@@ -191,8 +165,32 @@ class ProfessionalDashboard:
         )
         
         df = assign_deciles(df)
-        
         self.data = df
+        
+        # ================================================
+        # 2. Recalculate historical triage scores
+        # ================================================
+        
+        if self.pipeline.composite_history is not None and not self.pipeline.composite_history.empty:
+            history = self.pipeline.composite_history.copy()
+            
+            # Determine which revision column exists
+            revision_col = "weighted_divergence" if "weighted_divergence" in history.columns else "revision_composite"
+            
+            # Recalculate triage_score for entire history with new weights
+            history["triage_score"] = (
+                self.weights["value"] * history["value_composite"] +
+                self.weights["quality"] * history["quality_composite"] +
+                self.weights["momentum"] * history["momentum_composite"] +
+                self.weights["revision"] * history[revision_col]
+            )
+            
+            # Update the pipeline's history
+            self.pipeline.composite_history = history
+        
+        # ================================================
+        # 3. Update derived analytics
+        # ================================================
         
         self.signal_quality = calculate_signal_quality(
             self.data,
@@ -200,14 +198,13 @@ class ProfessionalDashboard:
         )
         
         self.changes = detect_changes(
-            self.data,
+            self.data, 
             self.pipeline.composite_history
         )
-
+        
         self.changes["score_change"] = self.changes["score_change"].fillna(0)
         self.changes["decile_change"] = self.changes["decile_change"].fillna(0)
-
-
+    
     # ---------------------------------------------------
     # Layout Rendering
     # ---------------------------------------------------

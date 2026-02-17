@@ -36,59 +36,233 @@ def _annotate_select(message: str, title: str, height: int = 350) -> go.Figure:
 # ---------------------------
 from analytics.history import generate_composite_factor_history
 
-def create_factor_history_chart(history_df: pd.DataFrame, ticker: str, selected_factors: list) -> go.Figure:
+# def create_factor_history_chart(history_df: pd.DataFrame, ticker: str, selected_factors: list) -> go.Figure:
 
+#     title = f"{ticker} - History"
+
+#     if history_df is None or history_df.empty:
+#         return _annotate_select("No history available", title, 400)
+
+#     if not ticker:
+#         return _annotate_select("Select a stock", title, 400)
+
+#     if not selected_factors:
+#         return _annotate_select("Select one or more composite factors", title, 400)
+
+#     df = history_df[history_df["ticker"] == ticker]
+
+#     if df.empty:
+#         return _annotate_select("No history available", title, 400)
+
+#     df = df.sort_values("date").set_index("date")
+
+#     valid_factors = [f for f in selected_factors if f in df.columns]
+
+#     if not valid_factors:
+#         return _annotate_select("No valid factors selected", title, 400)
+
+#     fig = go.Figure()
+
+#     colors = {
+#         'triage_score': Colors.HIGHLIGHT,
+#         'value_composite': '#8b5cf6',
+#         'quality_composite': Colors.INFO,
+#         'momentum_composite': Colors.POSITIVE,
+#         'weighted_divergence': Colors.WARNING
+#     }
+
+#     for factor in valid_factors:
+#         fig.add_trace(
+#             go.Scatter(
+#                 x=df.index,
+#                 y=df[factor],
+#                 mode='lines',
+#                 line=dict(color=colors.get(factor, Colors.NEUTRAL), width=2),
+#                 name=factor.replace('_', ' ').title()
+#             )
+#         )
+
+#     fig.add_hline(y=0, line_dash="dot", line_color=Colors.BORDER_LIGHT, opacity=0.5)
+
+#     fig.update_layout(**ProDesign.plotly_layout(title, "", 400))
+
+#     return fig
+
+# visualizations/stock_analysis.py
+
+import asyncio
+
+async def animate_factor_history_async(fig_widget: go.FigureWidget):
+    """
+    Progressively reveal factor history traces
+    
+    Args:
+        fig_widget: FigureWidget with _animation_data attached
+    """
+    
+    # Check if already animated or no data
+    if not hasattr(fig_widget, '_animation_data'):
+        return
+    
+    if fig_widget._animation_data.get('animated', False):
+        return
+    
+    data = fig_widget._animation_data
+    df = data['df']
+    factors = data['factors']
+    
+    total_points = len(df)
+    
+    # Animation parameters
+    duration_seconds = 2.5  # 1.5 second reveal
+    frames = 50  # Smooth animation
+    delay = duration_seconds / frames
+    
+    # Initialize y arrays for each trace
+    y_arrays = {factor: [None] * total_points for factor in factors}
+    
+    revealed_points = 0
+    
+    for frame in range(frames + 1):
+        # Calculate progress
+        progress = frame / frames
+        target_points = int(total_points * progress)
+        
+        # Reveal new points for each factor
+        for i in range(revealed_points, target_points):
+            if i < total_points:
+                for factor_idx, factor in enumerate(factors):
+                    y_arrays[factor][i] = df[factor].iloc[i]
+        
+        revealed_points = target_points
+        
+        # Update all traces
+        with fig_widget.batch_update():
+            for trace_idx, factor in enumerate(factors):
+                fig_widget.data[trace_idx].y = y_arrays[factor].copy()
+        
+        await asyncio.sleep(delay)
+    
+    # Ensure completion - set all values
+    with fig_widget.batch_update():
+        for trace_idx, factor in enumerate(factors):
+            fig_widget.data[trace_idx].y = df[factor].values
+    
+    # Mark as animated
+    fig_widget._animation_data['animated'] = True
+
+def create_factor_history_chart(history_df: pd.DataFrame, ticker: str, selected_factors: list, weights: dict = None) -> go.FigureWidget:
+    """
+    Create animated factor history chart
+    
+    Returns FigureWidget (not Figure) to enable async updates
+    
+    Args:
+        history_df: Composite history DataFrame
+        ticker: Stock ticker
+        selected_factors: List of factors to plot
+        weights: Current weights dict (for recalculating triage_score)
+    """
+    
     title = f"{ticker} - History"
-
+    
+    # Validation checks
     if history_df is None or history_df.empty:
-        return _annotate_select("No history available", title, 400)
-
+        return go.FigureWidget(_annotate_select("No history available", title, 400))
+    
     if not ticker:
-        return _annotate_select("Select a stock", title, 400)
-
+        return go.FigureWidget(_annotate_select("Select a stock", title, 400))
+    
     if not selected_factors:
-        return _annotate_select("Select one or more composite factors", title, 400)
-
-    df = history_df[history_df["ticker"] == ticker]
-
+        return go.FigureWidget(_annotate_select("Select one or more composite factors", title, 400))
+    
+    # Filter to ticker
+    df = history_df[history_df["ticker"] == ticker].copy()
+    
     if df.empty:
-        return _annotate_select("No history available", title, 400)
-
-    df = df.sort_values("date").set_index("date")
-
+        return go.FigureWidget(_annotate_select("No history available", title, 400))
+    
+    # Recalculate triage_score with current weights if needed
+    if "triage_score" in selected_factors and weights is not None:
+        revision_col = "weighted_divergence" if "weighted_divergence" in df.columns else "revision_composite"
+        
+        df["triage_score"] = (
+            weights.get("value", 0.25) * df["value_composite"] +
+            weights.get("quality", 0.25) * df["quality_composite"] +
+            weights.get("momentum", 0.20) * df["momentum_composite"] +
+            weights.get("revision", 0.20) * df.get(revision_col, 0)
+        )
+    
+    df = df.sort_values("date")
+    
+    dates_as_dt = pd.to_datetime(df["date"]).dt.to_pydatetime()
+    
+    # Validate factors
     valid_factors = [f for f in selected_factors if f in df.columns]
-
+    
     if not valid_factors:
-        return _annotate_select("No valid factors selected", title, 400)
-
-    fig = go.Figure()
-
+        return go.FigureWidget(_annotate_select("No valid factors selected", title, 400))
+    
+    # Calculate global y-axis range
+    all_values = pd.concat([df[f] for f in valid_factors])
+    y_min = all_values.min() - abs(all_values.min()) * 0.1  # 10% padding
+    y_max = all_values.max() + abs(all_values.max()) * 0.1
+    
+    # Color mapping
     colors = {
         'triage_score': Colors.HIGHLIGHT,
         'value_composite': '#8b5cf6',
         'quality_composite': Colors.INFO,
         'momentum_composite': Colors.POSITIVE,
-        'weighted_divergence': Colors.WARNING
+        'weighted_divergence': Colors.WARNING,
+        'revision_composite': Colors.WARNING
     }
-
+    
+    # Create FigureWidget (not Figure!)
+    fig = go.FigureWidget()
+    
+    # Add traces with FULL x-axis but empty y data
     for factor in valid_factors:
-        fig.add_trace(
-            go.Scatter(
-                x=df.index,
-                y=df[factor],
-                mode='lines',
-                line=dict(color=colors.get(factor, Colors.NEUTRAL), width=2),
-                name=factor.replace('_', ' ').title()
-            )
-        )
-
+        fig.add_trace(go.Scatter(
+            #x=df["date"].values,  # FULL x-axis
+            x=dates_as_dt,
+            y=[None] * len(df),  # Start invisible
+            mode='lines',
+            line=dict(
+                color=colors.get(factor, Colors.NEUTRAL),
+                width=2.5
+            ),
+            name=factor.replace('_', ' ').title(),
+            connectgaps=False  # Progressive reveal effect
+        ))
+    
+    # Add reference line
     fig.add_hline(y=0, line_dash="dot", line_color=Colors.BORDER_LIGHT, opacity=0.5)
-
-    fig.update_layout(**ProDesign.plotly_layout(title, "", 400))
-
+    
+    # Layout with FIXED axes
+    layout = ProDesign.plotly_layout(title, "", 400)
+    layout['xaxis'] = dict(
+        title='Date',
+        #range=[df["date"].min(), df["date"].max()],
+        range=[dates_as_dt[0], dates_as_dt[-1]],
+        fixedrange=False
+    )
+    layout['yaxis'] = dict(
+        title='Value',
+        range=[y_min, y_max],
+        fixedrange=False
+    )
+    
+    fig.update_layout(**layout)
+    
+    # Store data for animation
+    fig._animation_data = {
+        'df': df,
+        'factors': valid_factors,
+        'animated': False  # Track if animation has run
+    }
+    
     return fig
-
-
 
 
 # ---------------------------
@@ -98,44 +272,59 @@ from analytics.history import generate_raw_factor_history
 
 
 def create_raw_factor_history_chart(history_df: pd.DataFrame, ticker: str, selected_raw_factors: list) -> go.Figure:
-
+    
     title = f"{ticker} - Raw Evolution"
-
+    
     if history_df is None or history_df.empty:
         return _annotate_select("No history available", title, 450)
-
+    
     if not ticker:
         return _annotate_select("Select a stock", title, 450)
-
+    
     if not selected_raw_factors:
         return _annotate_select("Select one or more raw factors", title, 450)
-
+    
     df = history_df[history_df["ticker"] == ticker]
-
+    
     if df.empty:
         return _annotate_select("No history available", title, 450)
-
+    
     df = df.sort_values("date").set_index("date")
-
+    
     valid_factors = [f for f in selected_raw_factors if f in df.columns]
-
+    
     if not valid_factors:
         return _annotate_select("No valid factors selected", title, 450)
-
+    
     fig = go.Figure()
 
     colors_raw = {
-        'value_ev_ebitda': '#8b5cf6',
-        'value_fcf_yield': '#a78bfa',
-        'value_pe': '#c4b5fd',
-        'quality_roic': Colors.INFO,
-        'quality_stability': '#22d3ee',
-        'quality_margin': '#67e8f9',
-        'quality_leverage': '#a5f3fc',
-        'quality_coverage': '#cffafe',
-        'momentum_12_1': Colors.POSITIVE,
-        'momentum_6_1': '#34d399',
-        'momentum_3_1': '#6ee7b7'
+        # value
+        'value_ev_ebitda':  '#8b5cf6',
+        'value_fcf_yield':  '#a78bfa',
+        'value_pe':         '#c4b5fd',
+        # quality
+        'quality_roic':       Colors.INFO,
+        'quality_stability':  '#22d3ee',
+        'quality_margin':     '#67e8f9',
+        'quality_leverage':   '#a5f3fc',
+        'quality_coverage':   '#cffafe',
+        # momentum
+        'momentum_12_1':  Colors.POSITIVE,
+        'momentum_6_1':   '#34d399',
+        'momentum_3_1':   '#6ee7b7',
+        # revision breadth — amber family, darkening with window length
+        'breadth_1w':   '#fde68a',
+        'breadth_1m':   '#fcd34d',
+        'breadth_2m':   '#fbbf24',
+        'breadth_3m':   '#f59e0b',
+        # revision eps changes — orange family
+        'eps_change_7d':  '#fed7aa',
+        'eps_change_1m':  '#fdba74',
+        'eps_change_2m':  '#fb923c',
+        'eps_change_3m':  '#f97316',
+        # dispersion — rose
+        'eps_dispersion': '#fb7185',
     }
 
     for factor in valid_factors:
@@ -295,7 +484,7 @@ def create_alpha_chart(df: pd.DataFrame, ticker: str) -> go.Figure:
     return fig
 
 
-def create_factor_waterfall(df: pd.DataFrame, ticker: str) -> go.Figure:
+def create_factor_waterfall(df: pd.DataFrame, ticker: str, weights: dict = None) -> go.Figure:
     if not ticker or ticker not in df['ticker'].values:
         fig = go.Figure()
         fig.add_annotation(text="Select a stock", xref="paper", yref="paper",
@@ -305,7 +494,10 @@ def create_factor_waterfall(df: pd.DataFrame, ticker: str) -> go.Figure:
         return fig
 
     stock = df[df['ticker'] == ticker].iloc[0]
-    weights = {'value': 0.25, 'quality': 0.25, 'momentum': 0.20, 'revision': 0.20}
+    
+    # Use passed weights or default
+    if weights is None:
+        weights = {'value': 0.25, 'quality': 0.25, 'momentum': 0.20, 'revision': 0.20}
 
     contributions = {
         'Value': stock.get('value_composite', 0) * weights['value'],

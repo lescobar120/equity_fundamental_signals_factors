@@ -255,90 +255,324 @@ class SignalEngine:
         ]]
 
     @staticmethod
-    def calculate_revision_snapshot(estimates: pd.DataFrame,
-                                    meta: pd.DataFrame) -> pd.DataFrame:
+    def _calculate_revision_raw(df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Shared composite formula — called by both snapshot and history.
+
+        Expected columns (use rename maps in callers to standardise):
+            eps_contributor_count
+            eps_net_up_1w,  eps_net_dn_1w
+            eps_net_up_1m,  eps_net_dn_1m
+            eps_net_up_2m,  eps_net_dn_2m
+            eps_net_up_3m,  eps_net_dn_3m
+            eps_consensus_1fq
+            eps_contributor_std   (optional, falls back to 0)
+
+        Adds columns:
+            breadth_1w, breadth_1m, breadth_2m, breadth_3m
+            eps_change_7d, eps_change_1m, eps_change_2m, eps_change_3m
+            eps_dispersion
+            revision_raw_composite
+        """
+        count = df["eps_contributor_count"].replace(0, np.nan)
+
+        # ---- Breadth (net upgrades / total analysts) per window
+        def _breadth(up_col, dn_col):
+            if up_col in df.columns and dn_col in df.columns:
+                return (df[up_col] - df[dn_col]) / count
+            return pd.Series(0.0, index=df.index)
+
+        df["breadth_1w"] = _breadth("eps_net_up_1w", "eps_net_dn_1w")
+        df["breadth_1m"] = _breadth("eps_net_up_1m", "eps_net_dn_1m")
+        df["breadth_2m"] = _breadth("eps_net_up_2m", "eps_net_dn_2m")
+        df["breadth_3m"] = _breadth("eps_net_up_3m", "eps_net_dn_3m")
+
+        # ---- EPS level changes — pct_change requires sorted ticker/date
+        for label in ["7d", "1m", "2m", "3m"]:
+            col = f"eps_change_{label}"
+            if col not in df.columns:
+                df[col] = 0.0
+
+        # ---- Dispersion — invert so lower STD (more agreement) = positive signal
+        if "eps_contributor_std" in df.columns:
+            df["eps_dispersion"] = -df["eps_contributor_std"].clip(lower=0)
+        else:
+            df["eps_dispersion"] = 0.0
+
+        # ---- Composite
+        df["revision_raw_composite"] = (
+            0.10 * df["breadth_1w"].fillna(0) +
+            0.25 * df["breadth_1m"].fillna(0) +
+            0.15 * df["breadth_2m"].fillna(0) +
+            0.10 * df["breadth_3m"].fillna(0) +
+            0.05 * df["eps_change_7d"].fillna(0) +
+            0.10 * df["eps_change_1m"].fillna(0) +
+            0.10 * df["eps_change_2m"].fillna(0) +
+            0.10 * df["eps_change_3m"].fillna(0) +
+            0.05 * df["eps_dispersion"].fillna(0)
+        )
+
+        return df
+
+    @staticmethod
+    def _eps_changes_from_history(
+        estimate_history: pd.DataFrame,
+        windows_days: dict = None
+    ) -> pd.DataFrame:
+        """
+        For each ticker, find the most recent EPS value and compare it
+        to the value N calendar days ago. Returns one row per ticker.
     
+        Returns columns: ticker, eps_change_7d, eps_change_1m, eps_change_2m, eps_change_3m
+        """
+        if windows_days is None:
+            windows_days = {"7d": 7, "1m": 30, "2m": 60, "3m": 90}
+    
+        df = estimate_history.copy()
+        df["date"] = pd.to_datetime(df["date"])
+        df = df.sort_values(["ticker", "date"])
+    
+        results = []
+    
+        for ticker, grp in df.groupby("ticker"):
+            grp = grp.set_index("date").sort_index()
+            s = grp["eps_consensus_1fq"].dropna()
+    
+            row = {"ticker": ticker}
+    
+            if s.empty:
+                for label in windows_days:
+                    row[f"eps_change_{label}"] = np.nan
+                results.append(row)
+                continue
+    
+            latest_dt  = s.index.max()
+            latest_val = s.loc[latest_dt]
+    
+            for label, days in windows_days.items():
+                cutoff   = latest_dt - pd.Timedelta(days=days)
+                past_idx = s.index[s.index <= cutoff]
+    
+                if len(past_idx) == 0:
+                    row[f"eps_change_{label}"] = np.nan
+                else:
+                    past_val = s.loc[past_idx.max()]
+                    if pd.isna(past_val) or past_val == 0:
+                        row[f"eps_change_{label}"] = np.nan
+                    else:
+                        row[f"eps_change_{label}"] = (latest_val - past_val) / abs(past_val)
+    
+            results.append(row)
+    
+        return pd.DataFrame(results)
+
+    @staticmethod
+    def calculate_revision_snapshot(estimates: pd.DataFrame,
+                                     meta: pd.DataFrame,
+                                     estimate_history: pd.DataFrame = None) -> pd.DataFrame:
+        """
+        Snapshot revision composite.
+        estimate_history: pass in to get real EPS change values (recommended).
+                          If None, eps_change_* will be 0 (breadth only).
+        """
         df = estimates.copy()
         df = df.merge(meta, on="ticker", how="left")
     
-        def breadth(up_col, dn_col):
-            if up_col in df.columns and dn_col in df.columns and "eps_contributor_count" in df.columns:
-                return (df[up_col] - df[dn_col]) / df["eps_contributor_count"].replace(0, np.nan)
-            return 0
+        # Rename snapshot contributor columns → shared convention
+        rename_map = {
+            "eps_contributor_net_up_1w": "eps_net_up_1w",
+            "eps_contributor_net_dn_1w": "eps_net_dn_1w",
+            "eps_contributor_net_up_1m": "eps_net_up_1m",
+            "eps_contributor_net_dn_1m": "eps_net_dn_1m",
+            "eps_contributor_net_up_2m": "eps_net_up_2m",
+            "eps_contributor_net_dn_2m": "eps_net_dn_2m",
+            "eps_contributor_net_up_3m": "eps_net_up_3m",
+            "eps_contributor_net_dn_3m": "eps_net_dn_3m",
+        }
+        df = df.rename(columns={k: v for k, v in rename_map.items() if k in df.columns})
     
-        df["eps_revision_7d"] = breadth("eps_contributor_net_up_1w", "eps_contributor_net_dn_1w")
-        df["eps_revision_30d"] = breadth("eps_contributor_net_up_1m", "eps_contributor_net_dn_1m")
-        df["eps_revision_60d"] = breadth("eps_contributor_net_up_2m", "eps_contributor_net_dn_2m")
-        df["eps_revision_90d"] = breadth("eps_contributor_net_up_3m", "eps_contributor_net_dn_3m")
+        # ---- Compute EPS changes from history (calendar day lookback)
+        if estimate_history is not None:
+            eps_changes = SignalEngine._eps_changes_from_history(
+                estimate_history,
+                windows_days={"7d": 7, "1m": 30, "2m": 60, "3m": 90}
+            )
+            df = df.merge(eps_changes, on="ticker", how="left")
+        # If not provided, _calculate_revision_raw fills missing cols with 0
     
-        # Composite = weighted average of breadth windows
-        df["revision_raw_composite"] = (
-            0.10 * df["eps_revision_7d"] +
-            0.40 * df["eps_revision_30d"] +
-            0.30 * df["eps_revision_60d"] +
-            0.20 * df["eps_revision_90d"]
-        )
+        df = SignalEngine._calculate_revision_raw(df)
     
         df["revision_composite"] = SignalEngine.zscore_by_sector(
-            df,
-            "revision_raw_composite",
-            "sector"
+            df, "revision_raw_composite", "sector"
         )
     
         return df[[
             "ticker",
-            "eps_revision_7d",
-            "eps_revision_30d",
-            "eps_revision_60d",
-            "eps_revision_90d",
-            "revision_composite"
+            "breadth_1w", "breadth_1m", "breadth_2m", "breadth_3m",
+            "eps_change_7d", "eps_change_1m", "eps_change_2m", "eps_change_3m",
+            "eps_dispersion",
+            "revision_composite",
         ]]
 
 
-
     @staticmethod
-    def calculate_revision_history(estimate_history: pd.DataFrame, universe: pd.DataFrame) -> pd.DataFrame:
+    def calculate_revision_history(estimate_history: pd.DataFrame,
+                                   universe: pd.DataFrame) -> pd.DataFrame:
         """
-        Pure revision momentum
+        Historical revision composite — identical formula to snapshot.
+        estimate_history must have contributor columns pulled with dates=_range
+        from provider.get_estimate_history().
+        Provider history uses eps_net_up/dn_* naming directly.
         """
-    
         df = estimate_history.copy()
         df = df.merge(universe[["ticker", "sector"]], on="ticker", how="left")
         df = df.sort_values(["ticker", "date"])
-    
-        # Rolling % changes
-        for window in [7, 30, 60, 90]:
-            df[f"revision_{window}d"] = (
-                df.groupby("ticker")["eps_consensus_1fq"]
-                .pct_change(window)
-            )
-    
-        # Sector-neutral z-score per date
+
+        # History columns from BQL already use the shared naming convention
+        # (eps_net_up_1w, eps_net_up_1m, etc.) — no rename needed.
+        df = SignalEngine._calculate_revision_raw(df)
+
+        # Sector-neutral z-score per date (cross-sectional)
         def z_by_sector(x):
-            return (x - x.mean()) / x.std() if x.std() != 0 else 0
-    
+            return (x - x.mean()) / x.std() if x.std() != 0 else pd.Series(0.0, index=x.index)
+
+        raw_cols = [
+            "breadth_1w", "breadth_1m", "breadth_2m", "breadth_3m",
+            "eps_change_7d", "eps_change_1m", "eps_change_2m", "eps_change_3m",
+            "eps_dispersion",
+        ]
+
         composites = []
-    
         for dt, g in df.groupby("date"):
             gg = g.copy()
-    
-            for w in [7, 30, 60, 90]:
-                col = f"revision_{w}d"
-                if col in gg.columns:
-                    gg[f"z_revision_{w}d"] = (
-                        gg.groupby("sector")[col]
-                        .transform(z_by_sector)
-                    )
-    
-            parts = [f"z_revision_{w}d" for w in [7, 30, 60, 90] if f"z_revision_{w}d" in gg.columns]
-    
-            gg["revision_composite"] = gg[parts].mean(axis=1)
-    
-            composites.append(
-                gg[["ticker", "date", "revision_composite"]]
+            gg["revision_composite"] = (
+                gg.groupby("sector")["revision_raw_composite"]
+                .transform(z_by_sector)
             )
-    
+            keep = ["ticker", "date", "revision_composite"] + raw_cols
+            composites.append(gg[[c for c in keep if c in gg.columns]])
+
         return pd.concat(composites, ignore_index=True)
+
+    # @staticmethod
+    # def _calculate_revision_raw(df: pd.DataFrame) -> pd.DataFrame:
+    #     """
+    #     Shared formula for both snapshot and history.
+    #     Expects columns: eps_contributor_count, eps_net_up_1w, eps_net_dn_1w,
+    #                      eps_net_up_1m, eps_net_dn_1m, eps_consensus_1fq
+    #     Returns df with added columns: breadth_1w, breadth_1m, 
+    #                                     eps_change_1m, eps_change_3m,
+    #                                     revision_raw_composite
+    #     """
+    #     count = df["eps_contributor_count"].replace(0, np.nan)
+    
+    #     df["breadth_1w"] = (df["eps_net_up_1w"] - df["eps_net_dn_1w"]) / count
+    #     df["breadth_1m"] = (df["eps_net_up_1m"] - df["eps_net_dn_1m"]) / count
+
+    #     df["eps_dispersion"] = df["eps_contributor_std"]
+    
+    #     # EPS level changes — use pct_change on sorted ticker/date groups
+    #     df["eps_change_1m"] = df.groupby("ticker")["eps_consensus_1fq"].pct_change(21)
+    #     df["eps_change_3m"] = df.groupby("ticker")["eps_consensus_1fq"].pct_change(63)
+    
+    #     df["revision_raw_composite"] = (
+    #         0.30 * df["breadth_1w"].fillna(0) +
+    #         0.35 * df["breadth_1m"].fillna(0) +
+    #         0.15* df["eps_change_1m"].fillna(0) +
+    #         0.10 * df["eps_change_3m"].fillna(0) + 
+    #         0.10 * df["eps_dispersion"].fillna(0)
+    #     )
+    #     return df
+
+    # @staticmethod
+    # def calculate_revision_snapshot(estimates: pd.DataFrame,
+    #                                 meta: pd.DataFrame) -> pd.DataFrame:
+    
+    #     df = estimates.copy()
+    #     df = df.merge(meta, on="ticker", how="left")
+    
+    #     def breadth(up_col, dn_col):
+    #         if up_col in df.columns and dn_col in df.columns and "eps_contributor_count" in df.columns:
+    #             return (df[up_col] - df[dn_col]) / df["eps_contributor_count"].replace(0, np.nan)
+    #         return 0
+    
+    #     df["eps_revision_7d"] = breadth("eps_contributor_net_up_1w", "eps_contributor_net_dn_1w")
+    #     df["eps_revision_30d"] = breadth("eps_contributor_net_up_1m", "eps_contributor_net_dn_1m")
+    #     df["eps_revision_60d"] = breadth("eps_contributor_net_up_2m", "eps_contributor_net_dn_2m")
+    #     df["eps_revision_90d"] = breadth("eps_contributor_net_up_3m", "eps_contributor_net_dn_3m")
+    
+    #     # Composite = weighted average of breadth windows
+    #     df["revision_raw_composite"] = (
+    #         0.10 * df["eps_revision_7d"] +
+    #         0.40 * df["eps_revision_30d"] +
+    #         0.30 * df["eps_revision_60d"] +
+    #         0.20 * df["eps_revision_90d"]
+    #     )
+    
+    #     df["revision_composite"] = SignalEngine.zscore_by_sector(
+    #         df,
+    #         "revision_raw_composite",
+    #         "sector"
+    #     )
+    
+    #     return df[[
+    #         "ticker",
+    #         "eps_revision_7d",
+    #         "eps_revision_30d",
+    #         "eps_revision_60d",
+    #         "eps_revision_90d",
+    #         "revision_composite"
+    #     ]]
+
+
+
+    # @staticmethod
+    # def calculate_revision_history(estimate_history: pd.DataFrame, universe: pd.DataFrame) -> pd.DataFrame:
+    #     """
+    #     Pure revision momentum
+    #     """
+    
+    #     df = estimate_history.copy()
+    #     df = df.merge(universe[["ticker", "sector"]], on="ticker", how="left")
+    #     df = df.sort_values(["ticker", "date"])
+    
+    #     # Rolling % changes
+    #     for window in [7, 30, 60, 90]:
+    #         df[f"revision_{window}d"] = (
+    #             df.groupby("ticker")["eps_consensus_1fq"]
+    #             .pct_change(window)
+    #         )
+    
+    #     # Sector-neutral z-score per date
+    #     def z_by_sector(x):
+    #         return (x - x.mean()) / x.std() if x.std() != 0 else 0
+    
+    #     composites = []
+    
+    #     for dt, g in df.groupby("date"):
+    #         gg = g.copy()
+    
+    #         for w in [7, 30, 60, 90]:
+    #             col = f"revision_{w}d"
+    #             if col in gg.columns:
+    #                 gg[f"z_revision_{w}d"] = (
+    #                     gg.groupby("sector")[col]
+    #                     .transform(z_by_sector)
+    #                 )
+    
+    #         parts = [f"z_revision_{w}d" for w in [7, 30, 60, 90] if f"z_revision_{w}d" in gg.columns]
+    
+    #         gg["revision_composite"] = gg[parts].mean(axis=1)
+    
+    #         revision_cols = ["ticker", "date", "revision_composite"]
+    #         for w in [7, 30, 60, 90]:
+    #             col = f"revision_{w}d"
+    #             if col in gg.columns:
+    #                 revision_cols.append(col)
+            
+    #         composites.append(gg[revision_cols])
+    
+    #     return pd.concat(composites, ignore_index=True)
 
 
 

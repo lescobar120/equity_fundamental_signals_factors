@@ -42,7 +42,8 @@ from ui.sections.change_detection import (
 from ui.sections.raw_factors import (
     create_value_section,
     create_quality_section,
-    create_momentum_section
+    create_momentum_section,
+    create_revision_section,
 )
 
 from ui.sections.peer_comparison import create_peer_comp_section
@@ -108,7 +109,8 @@ def create_raw_factors_tab(dashboard) -> Section:
         content=[
             create_value_section(dashboard),
             create_quality_section(dashboard),
-            create_momentum_section(dashboard)
+            create_momentum_section(dashboard),
+            create_revision_section(dashboard),
         ]
     )
 

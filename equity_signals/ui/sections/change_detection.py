@@ -24,11 +24,13 @@ def create_large_upgrades_section(dashboard):
         "value_composite",
         "quality_composite",
         "momentum_composite",
+        "revision_composite",
     ]
     
     df = dashboard.changes
     upgrades = df[df["large_upgrade"]].nlargest(10, "score_change")[cols].round(2)
-
+    upgrades["decile_change"] = abs(upgrades["decile_change"])
+    
     return Section(
         title="Large Upgrades",
         description="Stocks moving 3+ deciles upward.",
@@ -55,6 +57,7 @@ def create_large_downgrades_section(dashboard):
         "value_composite",
         "quality_composite",
         "momentum_composite",
+        "revision_composite",
     ]
     
     df = dashboard.changes
@@ -85,6 +88,7 @@ def create_new_top_section(dashboard):
         "value_composite",
         "quality_composite",
         "momentum_composite",
+        "revision_composite",
     ]
     
     df = dashboard.changes

@@ -580,47 +580,55 @@ class DataProvider:
         print("Fetching estimate history from Bloomberg...")
     
         _range = self.bq.func.range(f"-{lookback_years}y", "0d")
+        _eps   = self.bq.data.is_comp_eps_adjusted(fpo='1', fpt='q', fill='prev', dates=_range)
     
         history = {
-            "eps_consensus_1fq": self.bq.data.is_comp_eps_adjusted(
-                fpo='1', fpt='Q', dates=_range, fill="prev"
-            ).dropna(),
-    
-            "target_consensus": self.bq.data.best_target_price(
-                dates=_range, fill="prev"
-            ).dropna(),
+            # existing
+            "eps_consensus_1fq": _eps.dropna(),
+            "target_consensus":  self.bq.data.best_target_price(dates=_range, fill='prev').dropna(),
+
+            # contributor count (denominator for breadth)
+            "eps_contributor_count": self.bq.data.contributor_count(_eps),
+
+            # breadth — 1W
+            "eps_net_up_1w": self.bq.data.contributor_revisions(_eps, revision_type="NETUP",  revision_window="1W"),
+            "eps_net_dn_1w": self.bq.data.contributor_revisions(_eps, revision_type="NETDN",  revision_window="1W"),
+
+            # breadth — 1M
+            "eps_net_up_1m": self.bq.data.contributor_revisions(_eps, revision_type="NETUP",  revision_window="1M"),
+            "eps_net_dn_1m": self.bq.data.contributor_revisions(_eps, revision_type="NETDN",  revision_window="1M"),
+
+            # breadth — 2M  (use 8W as proxy for 2M)
+            "eps_net_up_2m": self.bq.data.contributor_revisions(_eps, revision_type="NETUP",  revision_window="8W"),
+            "eps_net_dn_2m": self.bq.data.contributor_revisions(_eps, revision_type="NETDN",  revision_window="8W"),
+
+            # breadth — 3M  (use 13W as proxy for 3M)
+            "eps_net_up_3m": self.bq.data.contributor_revisions(_eps, revision_type="NETUP",  revision_window="13W"),
+            "eps_net_dn_3m": self.bq.data.contributor_revisions(_eps, revision_type="NETDN",  revision_window="13W"),
+
+            # dispersion
+            "eps_contributor_std": self.bq.data.contributor_stats(_eps, stat_type="STD"),
         }
     
-        req = bql.Request(
-            tickers,
-            history,
-            preferences=bql.Preferences(addcols='all')
-        )
-    
+        req = bql.Request(tickers, history, preferences=bql.Preferences(addcols='all'))
         res = self.bq.execute(req)
-    
+
         frames = []
         for r in res:
             df = r.df().reset_index()
-    
-            date_col = None
-            for c in ["AS_OF_DATE", "DATE"]:
-                if c in df.columns:
-                    date_col = c
-                    break
-    
+            date_col = next((c for c in ["AS_OF_DATE", "DATE"] if c in df.columns), None)
             df = df.rename(columns={"ID": "ticker", date_col: "date"})
             frames.append(df[["ticker", "date"] + [c for c in df.columns if c not in ["ticker", "date"]]])
-    
-        df = frames[0]
+
+        out = frames[0]
         for nxt in frames[1:]:
-            df = df.merge(nxt, on=["ticker", "date"], how="outer")
+            out = out.merge(nxt, on=["ticker", "date"], how="outer")
     
-        df = df.sort_values(["ticker", "date"])
+        out = out.sort_values(["ticker", "date"])
+        
+        print(f"✓ Built estimate history with {len(out)} rows")
     
-        print(f"✓ Built estimate history with {len(df)} rows")
-    
-        return df
+        return out
 
     
 

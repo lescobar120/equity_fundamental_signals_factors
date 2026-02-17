@@ -70,17 +70,31 @@ class ProDesign:
             {subtitle_html}
         </div>
         """
-    
+
     @staticmethod
     def control_section_label(text: str, tooltip: str = "") -> str:
         tooltip_icon = f" <span style='color: {Colors.INFO}; cursor: help;' title='{tooltip}'>i</span>" if tooltip else ""
         return f"""
-        <div style='font-size: 10px; color: {Colors.TEXT_MUTED}; text-transform: uppercase; 
-                    letter-spacing: 0.8px; margin-bottom: 10px; font-weight: 600; 
-                    border-bottom: 1px solid {Colors.BORDER}; padding-bottom: 6px;'>
-            {text}{tooltip_icon}
+        <div style='margin-bottom: 10px;'>
+            <div style='font-size: 10px; color: {Colors.TEXT_MUTED}; text-transform: uppercase; 
+                        letter-spacing: 0.8px; font-weight: 600; 
+                        border-bottom: 1px solid {Colors.BORDER}; padding-bottom: 6px;
+                        max-width: fit-content;'>
+                {text}{tooltip_icon}
+            </div>
         </div>
         """
+    
+    # @staticmethod
+    # def control_section_label(text: str, tooltip: str = "") -> str:
+    #     tooltip_icon = f" <span style='color: {Colors.INFO}; cursor: help;' title='{tooltip}'>i</span>" if tooltip else ""
+    #     return f"""
+    #     <div style='font-size: 10px; color: {Colors.TEXT_MUTED}; text-transform: uppercase; 
+    #                 letter-spacing: 0.8px; margin-bottom: 10px; font-weight: 600; 
+    #                 border-bottom: 1px solid {Colors.BORDER}; padding-bottom: 6px;'>
+    #         {text}{tooltip_icon}
+    #     </div>
+    #     """
     
     @staticmethod
     def explainer_box(text: str) -> str:

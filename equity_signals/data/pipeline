@@ -12,16 +12,38 @@ from analytics.returns import calculate_returns_and_alpha
 # PIPELINE ORCHESTRATION
 # ============================================================================
 
+DEFAULT_FACTOR_WEIGHTS = {
+    'value': 0.25,
+    'quality': 0.25,
+    'momentum': 0.20,
+    'revision': 0.20,
+}
+
+# Column sets for merges - keeps them consistent
+_TICKER_SECTOR_COLS = ['ticker', 'sector']
+
+_ESTIMATE_METADATA_COLS = [
+    "ticker",
+    "next_earnings_date",
+    "days_to_earnings",
+    "eps_contributor_count",
+    "eps_contributor_std",
+    "eps_contributor_net_add_1m",
+    "eps_contributor_net_drop_1m"
+]
+
+_VALUATION_SPREAD_COLS = [
+    "ticker",
+    "pe_vs_sector_avg",
+    "ev_ebitda_vs_sector_avg",
+    "fcf_yield_vs_sector_avg"
+]
+
 class EquityResearchPipeline:
     """Main pipeline orchestrator"""
     
     def __init__(self):
-        """
-        Initialize pipeline
         
-        Args:
-            use_bql: If True, attempt to use BQL. If False or unavailable, use simulated data.
-        """
         self.data_provider = DataProvider()
         self.signal_engine = SignalEngine()
         self.universe = None
@@ -32,23 +54,20 @@ class EquityResearchPipeline:
         self.signal_history = None
         self.composite_history = None
 
-    def run_full_pipeline(self, weights: Dict[str, float] = None) -> pd.DataFrame:
+    def _load_all_data(self) -> Tuple[List[str], pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """
+        Load all required data from provider
         
-        if weights is None:
-            weights = {
-                'value': 0.25,
-                'quality': 0.25,
-                'momentum': 0.20,
-                'revision': 0.20,
-                #'conviction': 0.10
-            }
-    
-        self.weights = weights
-    
+        Returns:
+            tickers: List of ticker symbols
+            fundamentals: Snapshot fundamental data
+            estimates: Snapshot estimate data
+            estimate_history: Historical estimate data
+        """
         print("Loading universe...")
         self.universe = self.data_provider.get_universe()
         tickers = self.universe['ticker'].tolist()
-    
+        
         print("Fetching market data...")
         self.price_data = self.data_provider.get_pricing_data(tickers)
         
@@ -60,24 +79,38 @@ class EquityResearchPipeline:
         
         print("Fetching estimates...")
         estimates = self.data_provider.get_estimate_data(tickers)
-    
-        # print("Fetching internal research...")
-        # internal = self.data_provider.get_internal_research(tickers)
-    
-        # -------------------------------------------------------
-        # Sector-relative valuation spreads (REAL)
-        # -------------------------------------------------------
         
-        # Ensure sector exists
+        print("Fetching estimate history...")
+        estimate_history = self.data_provider.get_estimate_history(tickers)
+        
+        return tickers, fundamentals, estimates, estimate_history
+
+    def _add_sector_spreads(self, fundamentals: pd.DataFrame) -> pd.DataFrame:
+        """
+        Add sector-relative valuation spreads
+        
+        Calculates how each stock's valuation metrics compare to sector average:
+        - pe_vs_sector_avg: P/E relative to sector (0.10 = 10% above sector avg)
+        - ev_ebitda_vs_sector_avg: EV/EBITDA relative to sector
+        - fcf_yield_vs_sector_avg: FCF Yield relative to sector
+        
+        Args:
+            fundamentals: DataFrame with valuation metrics
+            
+        Returns:
+            fundamentals with added spread columns
+        """
+        # Ensure sector column exists
         fundamentals = fundamentals.merge(
-            self.universe[['ticker', 'sector']],
+            self.universe[_TICKER_SECTOR_COLS],
             on='ticker',
             how='left'
         )
         
-        # Compute spreads explicitly to match UI naming
+        # Calculate sector means
         sector_means = fundamentals.groupby("sector").transform("mean")
         
+        # Add spread columns
         fundamentals["pe_vs_sector_avg"] = (
             fundamentals["pe_ratio"] / sector_means["pe_ratio"] - 1
         )
@@ -89,87 +122,72 @@ class EquityResearchPipeline:
         fundamentals["fcf_yield_vs_sector_avg"] = (
             fundamentals["fcf_yield"] / sector_means["fcf_yield"] - 1
         )
+        
+        return fundamentals
 
-    
+    def _calculate_all_signals(
+        self, 
+        tickers: List[str],
+        fundamentals: pd.DataFrame,
+        estimates: pd.DataFrame,
+        estimate_history: pd.DataFrame,
+    ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """
+        Calculate all factor signals
+        
+        Returns:
+            value_signals: Value factor DataFrame
+            quality_signals: Quality factor DataFrame
+            momentum_df: Momentum signals with composite
+            revision_signals: Revision/estimate signals
+        """
         print("Calculating signals...")
-    
-        value_signals = self.signal_engine.calculate_value_factors(fundamentals, 'sector')
-        quality_signals = self.signal_engine.calculate_quality_factors(fundamentals, 'sector')
-        # momentum_signals = self.signal_engine.calculate_momentum(price_data, tickers)
-        momentum_signals = self.signal_engine.calculate_momentum(self.price_data, tickers)
+        
+        value_signals = self.signal_engine.calculate_value_factors(
+            fundamentals, 'sector'
+        )
+        
+        quality_signals = self.signal_engine.calculate_quality_factors(
+            fundamentals, 'sector'
+        )
+        
+        momentum_signals = self.signal_engine.calculate_momentum(
+            self.price_data, tickers
+        )
+        
         revision_signals = self.signal_engine.calculate_revision_snapshot(
             estimates,
-            fundamentals[['ticker', 'sector']]
+            fundamentals[_TICKER_SECTOR_COLS],
+            estimate_history 
         )
-    
-        momentum_df = fundamentals[['ticker', 'sector']].merge(momentum_signals, on='ticker')
+        
+        # Add momentum composite
+        momentum_df = fundamentals[_TICKER_SECTOR_COLS].merge(
+            momentum_signals, on='ticker'
+        )
         momentum_df['momentum_composite'] = self.signal_engine.zscore_by_sector(
             momentum_df, 'momentum_12_1', 'sector'
         )
-
-        print("Building signal history tables...")
-        estimate_history = self.data_provider.get_estimate_history(tickers)
         
-        self.signal_history, self.composite_history = self._build_history_tables(
-            universe=self.universe,
-            fundamental_history=self.fundamental_history,
-            price_data=self.price_data,
-            estimate_history=estimate_history,
-            weights=weights,
-        )
+        return value_signals, quality_signals, momentum_df , revision_signals
 
-    
-        print("Constructing triage scores...")
-    
-        df = self.universe.copy()
-        df = df.merge(value_signals, on='ticker', how='left')
-        df = df.merge(quality_signals, on='ticker', how='left')
+
+    def _add_estimate_metadata(
+        self, 
+        df: pd.DataFrame, 
+        estimates: pd.DataFrame
+    ) -> pd.DataFrame:
+        """Add estimate metadata from snapshot"""
         df = df.merge(
-            momentum_df[['ticker', 'momentum_composite', 'momentum_12_1', 'momentum_6_1', 'momentum_3_1']],
-            on='ticker',
-            how='left'
-        )
-        df = df.merge(revision_signals, on='ticker', how='left')
-
-        # --- paste into pipeline.py where you build the final df, right after merging revision_signals ---
-
-        # compute consensus (EPS) percent change snapshot from history
-        consensus_changes = self.signal_engine.calculate_consensus_change_snapshot(estimate_history)
-        
-        # merge into df
-        df = df.merge(consensus_changes, on='ticker', how='left')
-        
-        if "eps_contributor_net_add_1m" in estimates.columns and \
-           "eps_contributor_net_drop_1m" in estimates.columns:
-        
-            add_map = estimates.set_index("ticker")["eps_contributor_net_add_1m"]
-            drop_map = estimates.set_index("ticker")["eps_contributor_net_drop_1m"]
-        
-            df["analyst_count_change"] = add_map - drop_map
-        else:
-            df["analyst_count_change"] = 0
-
-
-        # -------------------------------------------------------
-        # Attach snapshot estimate metadata for UI
-        # -------------------------------------------------------
-        
-        df = df.merge(
-            estimates[[
-                "ticker",
-                "next_earnings_date",
-                "days_to_earnings",
-                "eps_contributor_count",
-                "eps_contributor_std",
-                "eps_contributor_net_add_1m",
-                "eps_contributor_net_drop_1m"
-            ]],
+            estimates[_ESTIMATE_METADATA_COLS],
             on="ticker",
             how="left"
         )
         
-        df["next_earnings_date"] = pd.to_datetime(df["next_earnings_date"], errors="coerce")
-
+        df["next_earnings_date"] = pd.to_datetime(
+            df["next_earnings_date"], errors="coerce"
+        )
+        
         df["analyst_count"] = df["eps_contributor_count"].fillna(0)
         
         df["analyst_count_change"] = (
@@ -184,25 +202,12 @@ class EquityResearchPipeline:
             return "Low"
         
         df["estimate_consensus"] = df["eps_contributor_std"].apply(consensus_label)
-
-
-
-        # -------------------------------------------------------
-        # Attach sector-relative valuation spreads
-        # -------------------------------------------------------
         
-        df = df.merge(
-            fundamentals[[
-                "ticker",
-                "pe_vs_sector_avg",
-                "ev_ebitda_vs_sector_avg",
-                "fcf_yield_vs_sector_avg"
-            ]],
-            on="ticker",
-            how="left"
-        )
-    
-        # Fill only truly missing non-factor fields
+        return df
+
+
+    def _fill_metadata_nulls(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Fill nulls in non-factor metadata columns"""
         non_factor_cols = [
             "analyst_count",
             "analyst_count_change",
@@ -213,18 +218,32 @@ class EquityResearchPipeline:
         for col in non_factor_cols:
             if col in df.columns:
                 df[col] = df[col].fillna(0)
-
-        # -------------------------------------------------------
-        # UI Compatibility: keep old column name for revision
-        # -------------------------------------------------------
-        df["weighted_divergence"] = df["revision_composite"]
-
-    
-        # Make sure composites are numeric + finite
-        for c in ["value_composite", "quality_composite", "momentum_composite", "revision_composite"]:
-            if c in df.columns:
-                df[c] = pd.to_numeric(df[c], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0)
         
+        return df
+
+    def _calculate_triage_score(
+        self, 
+        df: pd.DataFrame, 
+        weights: Dict[str, float]
+    ) -> pd.DataFrame:
+        """Calculate final triage score from composites"""
+        # Ensure composites are numeric and finite
+        composite_cols = [
+            "value_composite", 
+            "quality_composite", 
+            "momentum_composite", 
+            "revision_composite"
+        ]
+        
+        for col in composite_cols:
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+                df[col] = df[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+        
+        # UI compatibility: keep old name
+        df["weighted_divergence"] = df["revision_composite"]
+        
+        # Calculate weighted score
         df["triage_score"] = (
             weights["value"] * df["value_composite"] +
             weights["quality"] * df["quality_composite"] +
@@ -232,21 +251,146 @@ class EquityResearchPipeline:
             weights["revision"] * df["revision_composite"]
         )
         
-        df["triage_score"] = df["triage_score"].replace([np.inf, -np.inf], np.nan).fillna(0)
+        df["triage_score"] = df["triage_score"].replace(
+            [np.inf, -np.inf], np.nan
+        ).fillna(0)
+        
+        df['triage_rank'] = df['triage_score'].rank(
+            ascending=False, method='first'
+        )
+        
+        return df
 
-            
-        df['triage_rank'] = df['triage_score'].rank(ascending=False, method='first')
 
-
+    def _assemble_final_dataframe(
+        self,
+        fundamentals: pd.DataFrame,
+        estimates: pd.DataFrame,
+        estimate_history: pd.DataFrame,
+        value_signals: pd.DataFrame,
+        quality_signals: pd.DataFrame,
+        momentum_df: pd.DataFrame,
+        revision_signals: pd.DataFrame,
+        weights: Dict[str, float]
+    ) -> pd.DataFrame:
+        """
+        Assemble final DataFrame with all signals and metadata
+        
+        Steps:
+        1. Start with universe
+        2. Merge all signal DataFrames
+        3. Add consensus changes
+        4. Add estimate metadata
+        5. Add valuation spreads
+        6. Calculate triage score
+        7. Add returns/alpha
+        
+        Returns:
+            Complete DataFrame ready for dashboard
+        """
+        # Start with universe
+        df = self.universe.copy()
+        
+        # Merge all signals
+        df = df.merge(value_signals, on='ticker', how='left')
+        df = df.merge(quality_signals, on='ticker', how='left')
+        df = df.merge(
+            momentum_df[['ticker', 'momentum_composite', 'momentum_12_1', 
+                         'momentum_6_1', 'momentum_3_1']],
+            on='ticker',
+            how='left'
+        )
+        df = df.merge(revision_signals, on='ticker', how='left')
+        
+        # Add consensus changes from history
+        consensus_changes = self.signal_engine.calculate_consensus_change_snapshot(
+            estimate_history
+        )
+        df = df.merge(consensus_changes, on='ticker', how='left')
+        
+        # Add estimate metadata
+        df = self._add_estimate_metadata(df, estimates)
+        
+        # Add valuation spreads
+        df = df.merge(
+            fundamentals[_VALUATION_SPREAD_COLS],
+            on="ticker",
+            how="left"
+        )
+        
+        # Clean up non-factor columns
+        df = self._fill_metadata_nulls(df)
+        
+        # Calculate triage score
+        df = self._calculate_triage_score(df, weights)
+        
+        # Add returns and alpha
         df = calculate_returns_and_alpha(
             df,
             self.price_data,
             self.data_provider.bq
         )
-
-        self.triage_scores = df
-
+        
+        return df
     
+    
+    def run_full_pipeline(self, weights: Dict[str, float] = None) -> pd.DataFrame:
+        """
+        Execute full equity research pipeline
+        
+        Steps:
+        1. Load all data (universe, pricing, fundamentals, estimates)
+        2. Calculate sector-relative spreads
+        3. Calculate all factor signals
+        4. Build historical time series
+        5. Assemble final DataFrame with triage scores
+        
+        Args:
+            weights: Factor weights dict. If None, uses DEFAULT_FACTOR_WEIGHTS
+        
+        Returns:
+            DataFrame with triage scores, signals, and metadata
+        """
+        weights = weights or DEFAULT_FACTOR_WEIGHTS.copy()
+        self.weights = weights
+        
+        # Load all data
+        tickers, fundamentals, estimates, estimate_history = self._load_all_data()
+        
+        # Add sector spreads
+        fundamentals = self._add_sector_spreads(fundamentals)
+        
+        # Calculate signals
+        value_signals, quality_signals, momentum_df, revision_signals = (
+            self._calculate_all_signals(tickers, fundamentals, estimates, estimate_history)
+        )
+        
+        print("Building signal history tables...")
+        
+        # Build historical time series
+        self.signal_history, self.composite_history = self._build_history_tables(
+            universe=self.universe,
+            fundamental_history=self.fundamental_history,
+            price_data=self.price_data,
+            estimate_history=estimate_history,
+            weights=weights,
+        )
+        
+        # Assemble final output
+        print("Constructing triage scores...")
+        df = self._assemble_final_dataframe(
+            fundamentals=fundamentals,
+            estimates=estimates,
+            estimate_history=estimate_history,
+            value_signals=value_signals,
+            quality_signals=quality_signals,
+            momentum_df=momentum_df,
+            revision_signals=revision_signals,
+            weights=weights
+        )
+        
+        self.triage_scores = df
+        
         print(f"Pipeline complete. {len(df)} stocks processed.")
     
         return df
@@ -406,11 +550,18 @@ class EquityResearchPipeline:
         composite_history = pd.concat(composites, ignore_index=True)
     
         # keep signal_history slim + ordered
+        # keep_cols = [
+        #     "ticker","date","sector",
+        #     "value_ev_ebitda","value_fcf_yield","value_pe",
+        #     "quality_roic","quality_stability","quality_margin","quality_leverage","quality_coverage",
+        #     "momentum_12_1","momentum_6_1","momentum_3_1",
+        # ]
         keep_cols = [
             "ticker","date","sector",
             "value_ev_ebitda","value_fcf_yield","value_pe",
             "quality_roic","quality_stability","quality_margin","quality_leverage","quality_coverage",
             "momentum_12_1","momentum_6_1","momentum_3_1",
+            "revision_7d","revision_30d","revision_60d","revision_90d",
         ]
         signal_history = signal_history[[c for c in keep_cols if c in signal_history.columns]].copy()
     
